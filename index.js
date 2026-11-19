@@ -1,5 +1,5 @@
 /**
- * dsh-bili-scroll —— host 半端
+ * dsh-bili-scroll-yanann —— host 半端
  * ============================================================================
  * 它是什么：每天替你刷一轮 B站 的插件版。
  *   1. **插件内部起那份 Python MCP**（`vendor/bilibili-mcp/mcp_server.py`），把它的能力
@@ -33,6 +33,8 @@ import { replaceSect } from './lib/report-sect.mjs'
 import { WINDOWS, stateDirOf, readJson, writeJson, ensureHomeFiles, ensureCharter, charterPath, inWindow, dayKey, seenDay } from './lib/state.mjs'
 import { diagnoseRound } from './lib/diagnose.mjs'
 import { BASE_PROVIDERS, PROFILE_ONLY_PROVIDERS, providerState as modelProviderState, isStockTemplate, chooseModel } from './lib/model-select.mjs'
+import { readProfilePatch, planBridge } from './lib/model-bridge.mjs'
+import { readMemoryPersona, composePersona } from './lib/persona.mjs'
 import { loginStart, loginPoll, saveCredential, renderQrPng } from './lib/login.mjs'
 import { resolveUid } from './lib/uid.mjs'
 import { loadCred as dmCred, listSessions as dmList, fetchMsgs as dmFetch } from './lib/dm.mjs'
@@ -59,8 +61,10 @@ export const Config = !z ? undefined : z.object({
   /** 峰谷子开关：中午 / 晚上 */
   noon: z.boolean().default(true).extra('volatile', true),
   night: z.boolean().default(true).extra('volatile', true),
-  /** 自动评论 @ 使用者（默认关 —— 会拿用户的号说话，必须他自己开） */
+  /** 自动评论（默认关 —— 会拿用户的号在别人的视频下面说话，必须他自己开） */
   autoComment: z.boolean().default(false).extra('volatile', true),
+  /** ⭐ 评论时 @ 使用者（**默认关** —— 打开才会在每条评论正文里 @ 上面那个人；默认关着，免得每条评论都去打扰一次） */
+  commentMention: z.boolean().default(false).extra('volatile', true),
   /** ⭐ 私信投递：off=只发评论（现状）· only=只私信（完全不公开评论）· both=评论 + 私信 */
   dmMode: z.string().default('only').extra('volatile', true),
   /** ⭐ 私信发给谁的 UID（数字）。要在 dmMode 不是 off 时填 */
@@ -69,11 +73,11 @@ export const Config = !z ? undefined : z.object({
   transcribe: z.boolean().default(false).extra('volatile', true),
   /** 本地转写用哪个 Whisper 模型（tiny / base / small / medium） */
   asrModel: z.string().default('small').extra('volatile', true),
-  /** ⭐ 每轮最多发几条评论（每条里 @ 一次下面那个人）；**有效范围 0–20，口径见 clampPatch**（0 = 不发评论）
+  /** ⭐ 每轮最多发几条评论（@ 与否另由「评论时 @ 你」决定）；**有效范围 0–20，口径见 clampPatch**（0 = 不发评论）
    *  ⚠️ 这里故意**不加 `.max(20)`**：schema 校验不过 ⇒ cordis 拒收这条 entry ⇒ **整条插件不激活** ✗
    *     （跟 schemastery 拿不到时的降级同一个道理）—— 范围一律由 clampPatch 在**写**和**读**两头钳。 */
   commentPerRound: z.natural().default(1).extra('volatile', true),
-  /** ⭐ 要 @ 谁（B站 昵称）；**留空 = 不发评论** —— 评论存在的意义就是 @ 那一下 */
+  /** ⭐ 要 @ 谁（B站 昵称）；私信也按它查 UID。**留空 = 评论里不 @ 谁**（想发带 @ 的评论，还得打开「评论时 @ 你」） */
   mentionName: z.string().default('').extra('volatile', true),
   /** 关注关键词（空了用章程里默认那几组） */
   keywords: z.array(z.string()).default([]).extra('volatile', true),
@@ -271,7 +275,7 @@ function reportMeta() {
   const DEFAULTS = {
     dmWatch: true, dmWatchMinutes: 1, dmReplyPerDay: 0, dmOwnerUid: 0,
     personaPrompt: '',
-    perDay: 5, peakValley: false, noon: true, night: true, autoComment: false, transcribe: false, asrModel: 'small',
+    perDay: 5, peakValley: false, noon: true, night: true, autoComment: false, commentMention: false, transcribe: false, asrModel: 'small',
     dmMode: 'only', dmUid: 0,
     keywords: [], commentPerRound: 1, mentionName: '', pythonPath: 'python', dshBin: '', headlessProfile: 'headless', overlayMcp: true, workspace: '', reportLevel: 'full', replyToComments: false, replyPerRound: 1, favFolderId: 0,
     // ⭐ 2.3.0：手动轮 / 抓取量 / 排除词 / 评论长度 —— 少一项 normalize 就会把用户存的值丢掉
@@ -321,6 +325,7 @@ function reportMeta() {
     if ('dmReplyPerDay' in p) p.dmReplyPerDay = Math.max(0, Math.min(20, Number(p.dmReplyPerDay) || 0))
     if ('dmOwnerUid' in p) p.dmOwnerUid = Math.max(0, Number(p.dmOwnerUid) || 0)
     if ('replyToComments' in p) p.replyToComments = Boolean(p.replyToComments)
+    if ('commentMention' in p) p.commentMention = Boolean(p.commentMention)
     if ('replyPerRound' in p) p.replyPerRound = Math.max(1, Math.min(Number(p.replyPerRound) || 1, 10))
     if ('favFolderId' in p) p.favFolderId = Math.max(0, Math.floor(Number(p.favFolderId) || 0))
     if ('commentPerRound' in p) p.commentPerRound = Math.max(0, Math.min(Number(p.commentPerRound) || 0, 20))
@@ -756,25 +761,26 @@ function reportMeta() {
 
   tool({
     name: 'bili_reply',
-    description: '在视频下发评论（或回复某条评论）。这就是"@ 本人"那一下：短、干净、纯文本 @ 写在正文里。\n'
-      + '🔴 安全闸：设置页的「自动评论并 @ 你」**默认是关的**；关着的时候这个工具会拒绝 —— '
+    description: '在视频下发评论（或回复某条评论）。短、干净；要不要在正文里 @ 使用者，看设置里的「评论时 @ 你」那个开关。\n'
+      + '🔴 安全闸：设置页的「自动评论」**默认是关的**；关着的时候这个工具会拒绝 —— '
       + '除非本人当场让你发（那时传 force: true）。',
     parameters: {
       bvid: { type: 'string', description: 'BV号' },
-      text: { type: 'string', description: '评论正文（短、干净、纯文本 @；别写敏感词）' },
+      text: { type: 'string', description: '评论正文（短、干净；只有「评论时 @ 你」开着时才在正文里写纯文本 @，别写敏感词）' },
       rpid: { type: 'number', description: '要回复的评论 id（0/不填 = 发新评论）' },
       force: { type: 'boolean', description: '本人当场让你发的，传 true 越过"自动评论关着"的闸' },
     },
     async execute(args) {
       // dmMode==='only' 时本轮根本不该发公开评论 —— 在工具层也一并挡掉（除非当场 force）
-      const commentOn = Boolean(cfg.autoComment && cfg.mentionName && cfg.dmMode !== 'only')
+      // ⭐ 2.5.5：@ 不再是发评论的前提，它是「评论时 @ 你」那个开关的事
+      const commentOn = Boolean(cfg.autoComment && cfg.dmMode !== 'only')
       if (!commentOn && !args.force) {
         return {
           ok: false,
           blocked: true,
           hint: cfg.dmMode === 'only'
             ? '现在是「只私信」模式（dmMode=only）—— 规定不发公开评论，改成用 bili_send_message 私信。确实要发时传 force: true。'
-            : '要发评论得同时满足两条：设置里开着「自动评论并 @ 你」、并且填了「要 @ 谁」。或者本人当场让你发时传 force: true。',
+            : '要发评论得开着设置里的「自动评论」。@ 是另一个开关（「评论时 @ 你」），不影响这里能不能发。或者本人当场让你发时传 force: true。',
         }
       }
       return call('bili_reply', {
@@ -808,6 +814,7 @@ function reportMeta() {
         }])),
         peakValley: cfg.peakValley,
         autoComment: cfg.autoComment,
+        commentMention: cfg.commentMention,
         dmMode: cfg.dmMode,
         dmUid: Number(cfg.dmUid) || 0,
         transcribe: cfg.transcribe,
@@ -869,7 +876,7 @@ function reportMeta() {
   tool({
     name: 'bili_config',
     description: '读 / 改「刷B站」的设置。不给 `patch` 就是读；给了就改（只认 schema 里的字段）。\n'
-      + '例：`{"perDay":5,"peakValley":true,"noon":true,"night":true,"autoComment":false,"transcribe":false,"keywords":["DeepSeek Harness"]}`；'
+      + '例：`{"perDay":5,"peakValley":true,"noon":true,"night":true,"autoComment":false,"commentMention":false,"transcribe":false,"keywords":["DeepSeek Harness"]}`；'
       + '私信投递：`{"dmMode":"only","dmUid":12345678}`（dmMode = off / only / both）；'
       + '⭐ 指定这一轮用哪个模型：`{"modelProvider":"deepseek-account","modelName":"deepseek-flash"}`'
       + '（两个都留空 = 跟随你当前会话选的模型；会话的 provider 在自带的 `bili-duty` profile 里没有时，那一轮改用 DeepSeek 兜底，并在 `status.model.sessionIgnored` 里标出来。'
@@ -960,7 +967,7 @@ function reportMeta() {
   // ⭐ 顺带：把"我是从哪个 profile 加载的"报出来，排障时一眼看得出
   try { log('插件加载自 profile：' + profileArg + (ownProfileName ? '' : '（没识别到，按默认 web 处理）')) } catch { /* 忽略 */ }
 
-  // ⭐ 一键升级：由宿主自己跑 `dsh plugin --profile web add dsh-bili-scroll`
+  // ⭐ 一键升级：由宿主自己跑 `dsh plugin --profile web add dsh-bili-scroll-yanann`
   //    ⚠️ 装完必须重启 dsh 才生效；⚠️ Windows 上"替换正在运行的插件"可能被文件占用挡住（我们踩过）
   let upgrading = false
   let lastUpdateSource = 'npm'   // 上一次「检查更新」是从哪儿查到新版的：npm / github（一键升级按它选装法）
@@ -968,23 +975,23 @@ function reportMeta() {
   const runUpgrade = () => {
     if (upgrading) return { ok: true, busy: true, log: installLogFile, hint: '正在升级，别重复点' }
     upgrading = true
-    let spec = lastUpdateSource === 'github' ? 'github:c1overzz/dsh-bili-scroll' : 'dsh-bili-scroll'
+    let spec = lastUpdateSource === 'github' ? 'github:gqyanann/dsh-bili-scroll-yanann' : 'github:gqyanann/dsh-bili-scroll-yanann'
     ;(async () => {
       try {
       // ⭐ 2026-10-22（用户实证）：没装 git 的机器上 `add github:` 必失败（pnpm 要调 git ls-remote）
       //    ⇒ 从 GitHub 升级时**直接取 Release 里的 tgz 直链**，https 下载，不需要 git ✓
       if (lastUpdateSource === 'github') {
         try {
-          const rr = await fetch('https://api.github.com/repos/c1overzz/dsh-bili-scroll/releases/latest', {
+          const rr = await fetch('https://api.github.com/repos/gqyanann/dsh-bili-scroll-yanann/releases/latest', {
             signal: AbortSignal.timeout(8000),
-            headers: { 'user-agent': 'dsh-bili-scroll', accept: 'application/vnd.github+json' },
+            headers: { 'user-agent': 'dsh-bili-scroll-yanann', accept: 'application/vnd.github+json' },
           })
           if (rr.ok) {
             const jj = await rr.json()
             const tag = String(jj.tag_name || '').trim()
             const ver = tag.replace(/^v/, '')
             if (ver && ver !== myVersion()) {
-              const url = 'https://github.com/c1overzz/dsh-bili-scroll/releases/download/' + tag + '/dsh-bili-scroll-' + ver + '.tgz'
+              const url = 'https://github.com/gqyanann/dsh-bili-scroll-yanann/releases/download/' + tag + '/dsh-bili-scroll-yanann-' + ver + '.tgz'
               spec = url
               appendInstall('（用 Release 的 tgz 直链：' + url + '）\n')
             }
@@ -998,7 +1005,7 @@ function reportMeta() {
         // ⚠️ 2026-10-19：找不到 dsh 时不再硬跑，直接把要做的事说清楚
         if (dsh.missing) {
           appendInstall('=== 没法自动升级：找不到 dsh。' + dsh.hint + ' ===\n')
-          appendInstall('=== 也可以自己手动跑一次：dsh plugin --profile ' + profileArg + ' add dsh-bili-scroll ===\n')
+          appendInstall('=== 也可以自己手动跑一次：dsh plugin --profile ' + profileArg + ' add github:gqyanann/dsh-bili-scroll-yanann ===\n')
           upgrading = false
           return
         }
@@ -1008,7 +1015,7 @@ function reportMeta() {
         appendInstall('$ ' + cmd + ' ' + args.join(' ') + '\n')
         const code = await spawnTo(cmd, args, { sink: appendInstall })
         if (code === 0) appendInstall('=== 升级完成 —— 重启一次 dsh 才生效 ===\n')
-        else appendInstall('=== 升级没成功（exit ' + code + '）。可以自己手动跑一次：dsh plugin --profile ' + profileArg + ' add dsh-bili-scroll ===\n')
+        else appendInstall('=== 升级没成功（exit ' + code + '）。可以自己手动跑一次：dsh plugin --profile ' + profileArg + ' add github:gqyanann/dsh-bili-scroll-yanann ===\n')
       } catch (e) { appendInstall('升级崩了：' + (e?.stack ?? e) + '\n') } finally { upgrading = false }
     })()
     return { ok: true, started: true, log: installLogFile, hint: '正在升级 —— 完成后重启一次 dsh 才生效' }
@@ -1196,18 +1203,28 @@ function reportMeta() {
         } catch { /* 读不到就当普通文字 */ }
       }
     }
-    if (persona) {
+    // ⭐ 2.5.4：**跟主会话同一个我** —— 主会话那套人设是木偶记忆每轮注入的
+    //    （~/.dsh/memory/behavior/persona.md + core.md + core-rules.md），值班轮自己拿不到。
+    //    以前只能靠「人设提示词」填一个快照文件（会旧），现在直接读正本，主会话改了这边立刻跟着变。
+    let memPersona = { text: '', files: [], missing: [] }
+    try { memPersona = readMemoryPersona() } catch { /* 读不到就当没有，退回旧行为 */ }
+    const composed = composePersona(memPersona.text, persona)
+    if (composed.text) {
       // ⭐ 2.0.5（issue #89）：6000 → 40000；超了要写一行日志，别让用户以为"规则生效了" ✗
       const PERSONA_LIMIT = 40000
       const personaText = (() => {
-        const raw = String(persona)
+        const raw = String(composed.text)
         if (raw.length > PERSONA_LIMIT) {
-          log('⚠️ 人设提示词 ' + raw.length + ' 字符，超过上限 ' + PERSONA_LIMIT + ' ⇒ 只送前 ' + PERSONA_LIMIT + '（截掉 ' + (raw.length - PERSONA_LIMIT) + ' 字）')
+          log('⚠️ 人设 ' + raw.length + ' 字符，超过上限 ' + PERSONA_LIMIT + ' ⇒ 只送前 ' + PERSONA_LIMIT + '（截掉 ' + (raw.length - PERSONA_LIMIT) + ' 字）')
           return raw.slice(0, PERSONA_LIMIT)
         }
         return raw
       })()
-      ownerDoc = '\n\n===== 使用者的人设' + (personaFromFile ? '（读自 ' + personaFromFile + '）' : '提示词') + '（**按这个来**）=====\n'
+      const src = [
+        memPersona.files.length ? '主会话那份：' + (memPersona.files[0] || '').replace(/\\[^\\]+$/, '\\') : '',
+        composed.fromCfg ? '设置里的补充' + (personaFromFile ? '（' + personaFromFile + '）' : '') : '',
+      ].filter(Boolean).join(' + ')
+      ownerDoc = '\n\n===== 使用者的人设（' + (src || '提示词') + '，**按这个来**）=====\n'
         + personaText
         + '\n===== 人设结束 =====\n'
     }
@@ -1235,11 +1252,14 @@ function reportMeta() {
     const dmUidEff = Number(cfg.dmUid) || dmUidCache
     const dmDegraded = cfg.dmMode === 'only' && !(dmUidEff > 0)
       const dmModeEff = dmDegraded ? 'off' : cfg.dmMode
-      // ⭐ #137：能不能发评论要看 autoComment —— 评论关着时「降级成只发评论」是假的
-      const commentOn = Boolean(cfg.autoComment && cfg.mentionName && dmModeEff !== 'only')
+      // ⭐ #137：能不能发评论只看 autoComment —— 评论关着时「降级成只发评论」是假的
+      // ⭐ 2.5.5：@ 不参与这个判据，它是「评论时 @ 你」那个开关的事
+      const commentOn = Boolean(cfg.autoComment && dmModeEff !== 'only')
+      // 评论时 @ 你：开了、也填了要 @ 谁，才在评论正文里带 @
+      const mentionOn = Boolean(commentOn && cfg.commentMention && cfg.mentionName)
       if (dmDegraded) {
         const note = commentOn
-          ? '⚠️ 只剩评论可发：没填收件人 UID / 「@ 谁」，或查不到 ⇒ 这一轮只发评论'
+          ? '⚠️ 只剩评论可发：没填收件人 UID，或查不到 ⇒ 这一轮只发评论'
           : '⛔ 这一轮什么都不会发出去：选的是「只私信」但没有收件人，评论又是关的 ⇒ 只会写报告'
         log(note)
         roundNotes.push(note)
@@ -1309,11 +1329,14 @@ function reportMeta() {
           return `⭐ **你以前发过的评论**（写新的之前先看一遍：**别用相同的开头、别套同一个句式**，它应该越来越像"这一个它"而不是模板）：` + bodies.map((b) => '「' + b.slice(0, 60) + '」').join(' ') + '。'
         } catch { return '' }
       })()
-      + `自动评论并 @ ${cfg.mentionName || '（还没填要 @ 谁）'} 是${commentOn
-        ? `开着的（每轮最多 ${cfg.commentPerRound} 条评论，每条在正文里纯文本 @ ${cfg.mentionName}，150 字内）`
+      + `自动评论是${commentOn
+        ? `**开着的**（每轮最多 ${cfg.commentPerRound} 条，每条 150 字内）`
         : (dmModeEff === 'only'
-          ? '关着的 —— 当前是「**只私信**」模式：**这一轮一条公开评论都不许发**，改走私信'
-          : '关着的（只写报告，别发评论）')}。`
+          ? '**关着的** —— 当前是「**只私信**」模式：**这一轮一条公开评论都不许发**，改走私信'
+          : '**关着的**（只写报告，别发评论）')}。`
+      + `评论时 @ 你：${mentionOn
+        ? `**开着的** —— 上面那几条评论，正文里要**纯文本 @ ${cfg.mentionName}** 一次`
+        : '**关着的** —— 评论可以照发，但**正文里一个 @ 都别带**（要么「评论时 @ 你」关着，要么没填要 @ 谁）'}。`
       + (dmOn
         ? `⭐⭐ **私信投递**：用 bili_send_message 把这一轮的结果发到 UID **${dmUidEff}**。`
           + `内容**别照抄评论那套**：把本轮每条值得的写成 **标题 + 链接 + 一句话理由**`
@@ -1358,7 +1381,7 @@ function reportMeta() {
    * ⭐ 值班轮能看到哪些 MCP 工具（2026-10-17 审查里的 H3）
    *    起因：overlay 把整台 mcp_server.py 挂成 stdio server ⇒ 那一轮的模型手里握着**原生全套**工具
    *    （bili_reply / bili_crawl / bili_send_message / bili_login…；上传视频/发动态/发专栏这几只 2026-10-23 已整个删掉）——
-   *    宿主这边 autoComment / mentionName 两道闸只拦得住我们自己的 bili_reply 工具，拦不住它 ✗。
+    *    宿主这边 autoComment / commentMention 两道闸只拦得住我们自己的 bili_reply 工具，拦不住它 ✗。
    *    做法：白名单写进 overlay 的 env（mcp-client 会把它并进子进程环境），
    *    mcp_server.py 那头**不在白名单里的工具根本不注册** —— 连名字都不给它看见 ✓。
    *    要读全就手工改这个列表（或者直接跑 mcp_server.py，不设这个变量 = 全放）。
@@ -1418,6 +1441,41 @@ function reportMeta() {
   }
 
   /**
+   * ⭐ 2.5.3：**把主 profile 里接的模型临时接进值班轮**（详情见 lib/model-bridge.mjs）。
+   *    值班轮跑的是自己铺的 bili-duty（只有 dsh-base + dsh-headless 自带的 adapter），
+   *    用户在主 profile 里接的 hub / 订阅 / pi-ai / siliconflow 一个都进不来 ⇒ 一律 NO_ADAPTER、整轮白跑。
+   *    ⇒ overlay 里按 provider 归属补两样：宿主的 `llm-*` 配置块 + file:// 指过去的插件包。
+   *    **不动用户的 profile，也不改插件设置**：桥只活在那一轮的 --patch 里。
+   *    ⚠️ 原生那两条（deepseek-account / deepseek-official）不进桥：它们本来就在值班轮里。
+   */
+  const hostProfileDir = (() => {
+    try { return ownProfileName ? dirname(dirname(pluginDir)) : '' } catch { return '' }
+  })()
+  let bridgeSnap = { at: 0, host: null, duty: null }
+  const bridgeSnapshot = () => {
+    const now = Date.now()
+    if (bridgeSnap.host && now - bridgeSnap.at < 60_000) return bridgeSnap
+    bridgeSnap = { at: now, host: readProfilePatch(hostProfileDir), duty: readProfilePatch(dutyProfileDir) }
+    return bridgeSnap
+  }
+  const bridgeCache = new Map()      // provider → 桥计划（跟着 bridgeSnapshot 的 at 一起过期）
+  const bridgePlanFor = (provider) => {
+    const id = String(provider || '').trim()
+    if (!id || !hostProfileDir) return null
+    const snap = bridgeSnapshot()
+    const hit = bridgeCache.get(id)
+    if (hit && hit.at === snap.at) return hit.plan
+    let plan = null
+    try {
+      plan = planBridge(id, { hostProfileDir, dutyProfileDir, host: snap.host, duty: snap.duty })
+    } catch { plan = null }
+    bridgeCache.set(id, { at: snap.at, plan })
+    return plan
+  }
+  /** 这个 provider 能不能被接手（有配置块可抄 / 有插件包可插） */
+  const bridgeable = (provider) => Boolean(bridgePlanFor(provider))
+
+  /**
    * ⭐ 2026-10-23：**这一轮到底用哪个模型**。
    *    以前只有一个来源 —— 「跟随用户当前会话选的那个」（overlay 里抄 `agentDefaultModel.currentSelection()`）。
    *    问题是：想给「刷B站」单独钉一个模型（比如省钱用 flash、或者反过来用 pro）时没有入口，
@@ -1451,6 +1509,8 @@ function reportMeta() {
     profile: effectiveProfile,
     // 读铺好的那份，不读插件里的模板：`dsh plugin --profile bili-duty add` 改的是这份，这一轮用的也是这份
     templateIsStock: () => isStockTemplate(readJson(join(dutyProfileDir, 'package.json'), null)),
+    // ⭐ 2.5.3：主 profile 里接的那些 provider —— 值班轮会临时把驱动接上（见 bridgePlanFor）
+    isBridgeable: (p) => bridgeable(p),
   }
   /** 三态和两条选择路径的规矩见 lib/model-select.mjs */
   const providerState = (p) => modelProviderState(p, modelEnv)
@@ -1508,8 +1568,9 @@ function reportMeta() {
     //    ⇒ overlay 里补一条 agent-default-model：**设置页指定了就用指定的**，没指定就跟随当前会话；
     //      两边都没有就不写（保持原行为）✓
     //    ⚠️ YAML 里这几个值一律加引号（用上面的 yq）—— 用户手填的 provider/model 带空格或冒号时不加引号会写坏整份 overlay
+    let sel = null
+    try { sel = chosenModel() } catch { /* 老版本没有这个服务 —— 不写就退回原行为 */ }
     try {
-      const sel = chosenModel()
       // ⭐ 当前会话是这一轮 profile 里没有的 provider，或者钉的绑定了别的 profile ⇒ 别带它（带了必 NO_ADAPTER），但要留一句明白话
       if (sel?.source === 'fallback') {
         log('⚠️ ' + (sel.sessionIgnored ? `当前会话的模型 ${sel.sessionIgnored.provider} / ${sel.sessionIgnored.model}` : '当前模型')
@@ -1533,6 +1594,30 @@ function reportMeta() {
           ...(sel.reasoningEffort ? ['    reasoningEffort: ' + yq(sel.reasoningEffort)] : []),
           '',
         )
+      }
+      // ⭐ 2.5.3：选中的不是原生那两条 ⇒ 把它的驱动接上（宿主的 llm-* 配置块 / file:// 插件包），
+      //    不然值班轮里没有它、每一轮都一启动就 NO_ADAPTER。桥只活在这一次的 --patch 里。
+      if (sel?.provider && sel?.model && providerState(sel.provider) !== 'yes') {
+        const plan = bridgePlanFor(sel.provider)
+        if (plan && (plan.blocks.length || plan.inserts.length)) {
+          log('🔌 给这一轮接上 ' + sel.provider + ' 的驱动：'
+            + (plan.inserts.length ? plan.inserts.map((i) => i.pkg).join(' + ') : '用宿主已有的适配器')
+            + (plan.blocks.length ? '（沿用宿主 patch 里的 ' + plan.blocks.map((b) => b.id).join(' / ') + '）' : ''))
+          for (const b of plan.blocks) yml.push(b.text, '')
+          if (plan.inserts.length) {
+            yml.push('- insert:')
+            for (const it of plan.inserts) {
+              yml.push('    - id: ' + it.id)
+              yml.push('      name: ' + yq(it.url))
+            }
+            yml.push('')
+          }
+        } else if (plan?.alreadyInDuty) {
+          log('🔌 ' + sel.provider + ' 的驱动在值班 profile 里本来就有，直接用')
+        } else if (plan === null) {
+          log('⚠️ ' + sel.provider + ' 既不在值守轮的白名单里，也找不到它归哪个插件 ⇒ 多半会 NO_ADAPTER；'
+            + '换一个上面列表里的，或在主 profile 里把它装上')
+        }
       }
     } catch { /* 老版本没有这个服务 —— 不写就退回原行为 */ }
     if (cfg.overlayMcp) {
@@ -2107,12 +2192,22 @@ function reportMeta() {
     // ⭐ 2.0.4（issue #74）：私信回复以前是独立拼的提示词 ⇒ **不读人设**，还爱带 markdown 和"（28 字…）"尾巴 ✗
     const persona = (() => {
       try {
-        const t = String(cfg.personaPrompt || '').trim()
-        if (t) return t
-        const ws = String(cfg.workspace || '').trim()
-        if (!ws) return ''
-        const p = join(ws, 'AGENTS.md')
-        return existsSync(p) ? readFileSync(p, 'utf8').slice(0, 4000) : ''
+        // ⭐ 2.5.4：私信也跟主会话同一个人设（以前这里把「人设提示词」当纯文本塞进去，
+        //    填的是路径时等于把一行盘符路径当人设发给模型了 ✗）
+        let mem = ''
+        try { mem = readMemoryPersona().text } catch { /* 读不到就算了 */ }
+        let t = String(cfg.personaPrompt || '').trim()
+        if (t && !t.includes('\n') && /^[A-Za-z]:[\\/]/.test(t)) {
+          try { if (existsSync(t)) t = readFileSync(t, 'utf8') } catch { /* 读不到就按文字用 */ }
+        }
+        if (!t) {
+          const ws = String(cfg.workspace || '').trim()
+          if (ws) {
+            const p = join(ws, 'AGENTS.md')
+            if (existsSync(p)) t = readFileSync(p, 'utf8')
+          }
+        }
+        return composePersona(mem, t.slice(0, 6000)).text
       } catch { return '' }
     })()
     return (persona ? '（说话风格按这份人设来：\n' + persona + '\n）\n' : '')
@@ -2852,9 +2947,12 @@ function reportMeta() {
     try {
       const llm = ctx.get('llm')
       /* ⭐ 2026-11-04：不再 filter 掉"不确定"的 —— 全都列出来，各带 usable 标记，让用户自己看见（出厂的 bili-duty 上没有"不确定"，只列 DeepSeek 两条） */
+      /* ⭐ 2.5.3：不再按「值班 profile 里有没有」筛掉 —— 主 profile 里接的那些（hub / 订阅 / pi-ai / vision…）
+       *    值班轮会临时把驱动接上（见 ensureOverlay 里的桥），所以全列出来，各带 usable：
+       *      'yes' 值班轮自带 / 'bridge' 会自动接上 / 'no' 接不上（选了照用，会 NO_ADAPTER） */
       const routes = (llm?.listProviders?.() || [])
         .map((p) => ({ id: String(p?.id || ''), name: String(p?.name || p?.id || ''), state: providerState(p?.id) }))
-        .filter((p) => p.id && p.state !== 'no')
+        .filter((p) => p.id)
       // ⚠️ 并行问、每个都有 4 秒上限：串行问的话 provider 一多，设置页能等十几秒
       const ask = async (route) => {
         if (typeof llm?.listModels !== 'function') return null
@@ -2870,7 +2968,9 @@ function reportMeta() {
           id: route.id,
           name: route.name || route.id,
           usable: route.state,
-          why: route.state === 'yes' ? '' : '这个只在你的主 profile 里装了；值班轮那个 profile 里有没有，插件看不到 —— 选了之后如果那一轮报「没有适配器」，说明要往值班 profile 里补一份 provider 定义',
+          why: route.state === 'yes' ? ''
+            : route.state === 'bridge' ? '值班轮里没有，但这一轮会临时把它的适配器接上（只多加载一份，不改你的 profile）'
+              : '看不出它归哪个插件；值班轮里多半没有它的驱动，选了会一启动就 NO_ADAPTER',
           models: models.map((m) => ({ id: String(m.id), name: String(m.name || m.id) })),
         }
       }
@@ -3199,9 +3299,9 @@ function reportMeta() {
     // 「检查更新」：⚠️ 只在用户点按钮时才联网（不偷偷发请求 ✓），结果缓存一天 ✓
     // ⭐ 2026-10-19（主人："现在自动更新能让扫 github 吗"）：**两条源都问** ——
     //    npm 上可能还没发上去（账号被暂停时会停在旧版），那时候 GitHub 才是最新 ✓
-    //    ⇒ 谁给的版本号更新就用谁，并记住来源：一键升级按来源选 `add dsh-bili-scroll` / `add github:…` ✓
+    //    ⇒ 谁给的版本号更新就用谁，并记住来源：一键升级按来源选 `add dsh-bili-scroll-yanann` / `add github:…` ✓
     if (req.method === 'GET' && path === '/api/bili-duty/update') {
-      const out = { ok: true, current: myVersion(), latest: '', hasNew: false, source: 'npm', page: 'https://www.npmjs.com/package/dsh-bili-scroll' }
+      const out = { ok: true, current: myVersion(), latest: '', hasNew: false, source: 'npm', page: 'https://github.com/gqyanann/dsh-bili-scroll-yanann' }
       // ⭐ 要比谁更新，不能只比不相等 —— 否则本地版本高于 npm 时会误报有新版
       // ⭐ 2026-10-20：预发布标签要单独看 —— 以前只比三段数字 ⇒ `0.2.0-rc.1` 被当成 [0,2,0]，
       //    跟正式版打平、却比 0.1.18 更大 ⇒ 用户会被提示"升级到 rc 版" ✗；现在数字段相同时**正式版 > 预发布版**
@@ -3220,7 +3320,7 @@ function reportMeta() {
       try {
         if (fresh(updateCache)) npmVer = updateCache.latest
         else {
-          const r = await fetch('https://registry.npmjs.org/dsh-bili-scroll/latest', { signal: AbortSignal.timeout(8000) })
+          const r = await fetch('https://registry.npmjs.org/dsh-bili-scroll-yanann/latest', { signal: AbortSignal.timeout(8000) })
           const j = await r.json()
           npmVer = String(j.version || '')
           updateCache = { at: Date.now(), latest: npmVer }
@@ -3231,9 +3331,9 @@ function reportMeta() {
       try {
         if (fresh(ghUpdateCache)) ghVer = ghUpdateCache.latest
         else {
-          const r = await fetch('https://api.github.com/repos/c1overzz/dsh-bili-scroll/contents/package.json', {
+          const r = await fetch('https://api.github.com/repos/gqyanann/dsh-bili-scroll-yanann/contents/package.json', {
             signal: AbortSignal.timeout(6000),
-            headers: { 'user-agent': 'dsh-bili-scroll', accept: 'application/vnd.github+json' },
+            headers: { 'user-agent': 'dsh-bili-scroll-yanann', accept: 'application/vnd.github+json' },
           })
           if (r.ok) {
             const j = await r.json()
@@ -3246,7 +3346,7 @@ function reportMeta() {
       // 谁新用谁；一样新时优先 npm（装起来快）
       if (ghVer && (!npmVer || cmp(ghVer, npmVer) > 0)) { out.latest = ghVer; out.source = 'github' }
       else out.latest = npmVer || ghVer
-      if (out.source === 'github') out.page = 'https://github.com/c1overzz/dsh-bili-scroll'
+      if (out.source === 'github') out.page = 'https://github.com/gqyanann/dsh-bili-scroll-yanann'
       out.hasNew = Boolean(out.latest) && cmp(out.latest, out.current) > 0
       lastUpdateSource = out.source
       if (!out.latest) { out.ok = false; out.error = '两条源都没查到版本号（网络可能不通）' }
@@ -3286,7 +3386,7 @@ function reportMeta() {
         '转写环境：' + (existsSync(join(stateDir, '.venv-asr')) ? '在' : '没装'),
         'B站 登录：' + (hasCredential() ? '有凭证' : '没有凭证'),
         '投递方式：' + (cfg.dmMode || 'off') + (Number(cfg.dmUid) > 0 ? '（UID 已填 ' + cfg.dmUid + '）' : '（UID 没填，会用昵称查）'),
-        '自动评论：' + (cfg.autoComment ? '开' : '关') + ' · 回复评论：' + (cfg.replyToComments ? '开' : '关'),
+        '自动评论：' + (cfg.autoComment ? '开' : '关') + ' · 评论时 @ 你：' + (cfg.commentMention ? '开' : '关') + ' · 回复评论：' + (cfg.replyToComments ? '开' : '关'),
         '家目录：' + stateDir,
         '今天的报告：' + join(outDir, dayKey() + '.md'),
         '',

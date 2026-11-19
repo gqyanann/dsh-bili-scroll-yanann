@@ -1,3 +1,19 @@
+## 2.5.5-yanann — 2026-11-19（yanann fork）
+
+本仓库是 [dsh-bili-scroll](https://github.com/c1overzz/dsh-bili-scroll) 的 fork，包名 `dsh-bili-scroll-yanann`。三处改动：
+
+**① 模型桥接 —— 模型下拉列出主 profile 接的全部 provider**
+原版只列值班 profile 自带的两条 DeepSeek，钉别的模型每轮都 NO_ADAPTER。现在「用哪个模型跑」列出主 profile 里接的全部 provider；选了非原生的，值班轮临时把它的驱动接进来（从 cordis.patch.yml 复制配置块 / 按包名 file:// 插入插件包，只活在这一轮，不改用户 profile）。标「· 自动接入」的就是。新增 lib/model-bridge.mjs，已实测 minekuai / workbuddy / trae / aggregate-vision 等桥都能真出字。
+
+**② 人设同步 —— 值班轮读主会话人设正本**
+原版读的 PERSONA.md 是别的插件导出的快照，会漂。现在默认读 `~/.dsh/memory/behavior/` 下的 persona.md / core.md / core-rules.md（设置里填的作为补充附在后面）。新增 lib/persona.mjs。
+
+**③ 评论/@ 开关拆分 —— 两个开关都默认关**
+原版一个 autoComment 同时管「发不发评论」和「@ 谁」。现在拆成 autoComment（自动评论，默认关）+ commentMention（评论时 @ 你，默认关）；mentionName 只用来查 UID / 提供 @ 对象。关着 @ 时评论照发但正文一个 @ 都不带。
+
+另：更新源指向本 fork 的 GitHub 仓库，避免「检查更新」把 fork 覆盖回原版。
+---
+
 ## 2.5.2 — 2026-11-13
 
 **① 热重载 / 在线安装之后，改设置会静默失败**（#198，感谢 @xueyue33）

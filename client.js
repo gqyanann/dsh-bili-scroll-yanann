@@ -1,5 +1,5 @@
 /**
- * dsh-bili-scroll —— 浏览器半端（**设置在「设置」里的一页**）
+ * dsh-bili-scroll-yanann —— 浏览器半端（**设置在「设置」里的一页**）
  * ============================================================================
  * ⭐ **client bundle 不是 ESM，是自注册脚本**（2026-10-14 从官方包里挖到的约定）：
  *
@@ -26,7 +26,7 @@
  * ============================================================================
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-bili-scroll',
+  id: 'dsh-bili-scroll-yanann',
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
@@ -612,7 +612,7 @@ function WatchTab() {
             ? '读不到插件配置（已经试了 ' + fails + ' 次）。常见原因有三个：装的还是 0.1.11 / 0.1.12（那两版有 bug，会卡在这里）；刚装完没重启 dsh；或者插件加载失败。'
             : '读设置中…'),
           fails >= 6 ? h('div', { 'data-bd-note': '' },
-            '可以先试：升级到最新版（dsh plugin --profile web add github:c1overzz/dsh-bili-scroll）→ 重启 dsh；还不行就把 ' +
+            '可以先试：升级到最新版（dsh plugin --profile web add github:gqyanann/dsh-bili-scroll-yanann）→ 重启 dsh；还不行就把 ' +
             '%USERPROFILE%\\.dsh\\bili-duty\\duty.log 的最后几十行发给作者。') : null)
       }
 
@@ -640,8 +640,11 @@ function WatchTab() {
       /* ⭐ 分组标题上写清楚这条路怎么用：deepseek-official 要 API key，账号登录的机器选它跑不起来 */
       const PROVIDER_HINT = { 'deepseek-account': ' · 账号登录', 'deepseek-official': ' · 需要 API key', 'google-antigravity': ' · Antigravity 订阅' }
       const UNCERTAIN_TAG = ' · 不确定值班轮有没有'
+      /* ⭐ 2.5.3：不是值班轮自带的那两条时，这一轮会临时把它的驱动接上 ⇒ 标一句，让人知道选了不会白跑 */
+      const BRIDGE_TAG = ' · 自动接入'
       const providerLabel = (p) => {
         const base = (p.name || p.id) + (PROVIDER_HINT[p.id] || '')
+        if (p.usable === 'bridge') return base + BRIDGE_TAG
         return p.usable === 'maybe' ? base + UNCERTAIN_TAG : base
       }
       const pickModel = (v) => {
@@ -677,7 +680,7 @@ function WatchTab() {
            *  「用哪个模型跑」在「高级」页签里，平时看不到 ⇒ 这句摆在顶上，哪个页签都看得见 */
           st.model && st.model.likelyNoAdapter ? h('div', { 'data-bd-msg': '', 'data-warn': '' },
             '⚠️ 指定的模型 ' + st.model.provider + ' / ' + st.model.model
-            + '，值班轮那个 profile（自带的 bili-duty）里多半没有它的驱动。钉了的照用、不会悄悄换，'
+            + '，不在能自动接入的名单里（看不出它归哪个插件），值班轮里多半没有它的驱动。钉了的照用、不会悄悄换，'
             + '所以每一轮都会一启动就失败（NO_ADAPTER），出不了日报。'
             + '去「高级 → 用哪个模型跑」换一个列表里的，或改回「跟随当前会话」（会话的模型用不了时会用 DeepSeek 兜底）。') : null,
 
@@ -733,15 +736,19 @@ function WatchTab() {
             (modelValue && modelOptions.indexOf(modelValue) < 0)
               ? h('option', { value: modelValue }, modelValue.replace('|', ' / ') + '（当前设置）') : null,
             ...usableList.map((p) => h('optgroup', { key: p.id, label: providerLabel(p) },
-              (p.models || []).map((m) => h('option', { key: p.id + '|' + m.id, value: p.id + '|' + m.id },
-                (m.name && m.name !== m.id) ? m.name + '（' + m.id + '）' : m.id))))),
+              (p.models && p.models.length)
+                ? p.models.map((m) => h('option', { key: p.id + '|' + m.id, value: p.id + '|' + m.id },
+                  (m.name && m.name !== m.id) ? m.name + '（' + m.id + '）' : m.id))
+                : h('option', { key: p.id + '|--', value: '', disabled: true }, '（没读到模型名 —— 可在下面手填）')))),
           h('div', { 'data-bd-note': '' },
             '它每轮是另起一个 headless 会话跑的 —— 默认用你在会话里选的那个模型；'
             + '想让它固定用某个（比如更省 / 更强），就在这里选。改完下一轮生效，不用重启。'),
           h('div', { 'data-bd-note': '' },
-            '⚠️ 值班轮跑在另一个 profile（默认 `bili-duty`），和你的主 profile 不一定一样。自带的 `bili-duty` 只有 DeepSeek 两条，这里也就只列这两条；'
-            + '换成自建 profile，或者改过模板的 bundles，主 profile 里的其他 provider 才会列出来并标「不确定」。'
-            + '钉了这种 provider 不会被悄悄换掉：值班 profile 里真没有驱动的话，那一轮会直接失败（NO_ADAPTER），原因写进 duty.log，当天还没有日报时也会写进占位报告。'),
+            '这里列的是你在主 profile 里接的全部模型。值班轮跑在另一个最小 profile（默认 bili-duty），'
+            + '自带只有 DeepSeek 两条 ⇒ 选别的会标「自动接入」：那一轮会临时把它的适配器接进来（只活在这一次，不改你的 profile、也不用重装）。'),
+          h('div', { 'data-bd-note': '' },
+            '标「自动接入」的如果那一轮还是失败，原因会写进 duty.log 和当天的占位报告；'
+            + '钉了就不会被悄悄换掉 —— 实在跑不起来时，改回「跟随当前会话」最稳（会话的模型用不了会用 DeepSeek 兜底）。'),
           st.model && st.model.ignored ? h('div', { 'data-bd-msg': '', 'data-warn': '' },
             '你指定的 ' + st.model.ignored.provider + ' / ' + st.model.ignored.model
             + ' 刷B站这一轮用不了（值班那个 profile 里没有这个适配器）⇒ 已自动改回'
@@ -756,9 +763,9 @@ function WatchTab() {
             + '想固定它的话，在上面选一个。') : null,
           modelList === null ? h('div', { 'data-bd-note': '' }, '模型列表读取中…') : null,
           (modelList && usableList.length === 0)
-            ? h('div', { 'data-bd-note': '' }, '没读到可用的模型 —— 宿主里没列出 deepseek-account / deepseek-official。仍然可以「跟随当前会话」。') : null,
-          (modelList && usableList.length === 0) ? h('div', { 'data-bd-sub': '' },
-            h('div', { 'data-bd-note': '' }, '也可以直接手填（只认这一轮 profile 里装了的：deepseek-account / deepseek-official；两个都填才生效，留空 = 跟随当前会话）：'),
+            ? h('div', { 'data-bd-note': '' }, '没读到可用的模型 —— 宿主里一个 provider 都没列出来。仍然可以「跟随当前会话」。') : null,
+          modelList ? h('div', { 'data-bd-sub': '' },
+            h('div', { 'data-bd-note': '' }, '列表里没有想要的？（有些 provider 不报模型名）可以直接手填 —— 两个都填才生效，留空 = 跟随当前会话：'),
             h('div', { 'data-bd-row': '' },
               h('input', {
                 'data-bd-input': '', placeholder: 'provider（如 deepseek-account）', value: mProv ?? '',
@@ -785,12 +792,12 @@ function WatchTab() {
             onChange: (e) => { setDmMode(e.target.value); patch({ dmMode: e.target.value }, '投递方式') },
           },
             h('option', { value: 'only' }, '只发私信 —— 一条公开评论都不发（默认，最不打扰别人）'),
-            h('option', { value: 'off' }, '只发评论 —— 在视频下面 @ 你（公开，别人也看得见）'),
+            h('option', { value: 'off' }, '只发评论 —— 在视频下面留公开评论（别人也看得见）'),
             h('option', { value: 'both' }, '私信 + 评论 —— 两边都发')),
-          h('div', { 'data-bd-label': '' }, '发给谁 / @ 谁（B站 昵称）'),
+          h('div', { 'data-bd-label': '' }, '发给谁 / 要 @ 谁（B站 昵称）'),
           h('input', {
             'data-bd-input': '', value: mention ?? '',
-            placeholder: '填你自己的 B站 昵称；私信按它查 UID，评论也 @ 它',
+            placeholder: '填你自己的 B站 昵称；私信按它查 UID，评论要 @ 也得填它',
             onChange: (e) => setMention(e.target.value),
             onBlur: () => { const v = String(mention || '').trim(); setMention(v); patch({ mentionName: v }, '发给谁') },
           }),
@@ -799,16 +806,22 @@ function WatchTab() {
 
           (dmMode === 'off' || dmMode === 'both') ? h('div', { 'data-bd-sep': '' }) : null,
           (dmMode === 'off' || dmMode === 'both') ? h(ToggleRow, {
-            label: '自动评论并 @ 你',
-            note: '开了之后它会在挑中的视频下面留评论，并 @ 上面那个人',
+            label: '自动评论',
+            note: '开了之后它会在挑中的视频下面留公开评论（默认关）',
             on: sw('autoComment'),
             onChange: (v) => patch({ autoComment: v }, '自动评论'),
+          }) : null,
+          (dmMode === 'off' || dmMode === 'both') ? h(ToggleRow, {
+            label: '评论时 @ 你',
+            note: '默认关。只有开了这个，评论正文里才会 @ 上面那个人；关着就只留评论、不 @，免得每条都去打扰一次',
+            on: sw('commentMention'),
+            onChange: (v) => patch({ commentMention: v }, '评论 @'),
           }) : null,
           (dmMode === 'off' || dmMode === 'both') && sw('autoComment') ? h('div', { 'data-bd-sub': '' },
             h('div', { 'data-bd-row': '' },
               h('div', { 'data-bd-grow': '' },
                 h('div', { 'data-bd-label': '' }, '每轮最多发几条评论'),
-                h('div', { 'data-bd-note': '' }, '每条评论里 @ 一次上面那个人；填 0 = 这一轮不发评论')),
+                h('div', { 'data-bd-note': '' }, '@ 与否由上面的「评论时 @ 你」决定；填 0 = 这一轮不发评论')),
               h('input', {
                 'data-bd-input': '', 'data-bd-num': '', type: 'number', min: 0, max: 20,
                 value: perRound ?? '',
@@ -916,10 +929,10 @@ function WatchTab() {
             h('option', { value: 'click' }, '播放最多'),
             h('option', { value: 'dm' }, '弹幕最多'),
             h('option', { value: 'totalrank' }, '综合')),
-          h('div', { 'data-bd-label': '' }, '它按什么说话（人设提示词）—— 留空也能用：默认口语、短句、必带一个只有看了那条视频才说得出的细节'),
+          h('div', { 'data-bd-label': '' }, '它按什么说话（人设提示词）—— **默认跟主会话同一个人设**（每轮现读木偶记忆的 behavior/persona.md + core.md + core-rules.md）；这里填的是 B站 这边额外补的注记'),
           h('textarea', {
             'data-bd-input': '', rows: 6,
-            placeholder: '想让它怎么说话就写在这儿 —— 比如「叫我某某，说话简短点，别用 emoji」。也可以直接填一个文件路径（如 D:\\deepseek\\AGENTS.md，或它所在的那个目录），每次运行都会重新读那个文件。留空 = 按中性说话（不扮演任何人）。',
+            placeholder: '主会话的人设是自动同步的，这里**留空就用主会话那份**。想给 B站 再加点要求就写在这儿 —— 比如「评论区别提 QQ」「日报别太长」。也可以填一个文件路径（如 D:\\deepseek\\AGENTS.md，或它所在的那个目录），每次运行都会重新读。',
             value: persona ?? '', onChange: (e) => setPersona(e.target.value),
           }),
           // ⭐ 2.0.5（issue #89）：把人设字数亮出来 —— 超 40000 只送前 40000、超 60000 保存就截，得让用户自己看得见
@@ -929,7 +942,7 @@ function WatchTab() {
             + (String(persona ?? '').length > 60000 ? '（⚠️ 超过 60000，保存时会被截断）' : '')),
           h('div', { 'data-bd-note': '' },
             (st.personaFromWs && String(persona || '').trim() === '')
-              ? '你现在还是用「工作区」里那份 AGENTS.md 说话的（照旧生效）。想把它搬到这儿改，就把上面的路径填成本机那个目录。'
+              ? '你现在还是用「工作区」里那份 AGENTS.md 说话的（照旧生效，会跟在主会话人设后面）。想把它搬到这儿改，就把上面的路径填成本机那个目录。'
               : '改完点下面「保存」；下一轮就按这个说话。'),
           h('div', { 'data-bd-label': '' }, '日报写多细'),
           h('select', {
@@ -1047,10 +1060,10 @@ function WatchTab() {
       inject: ['slots'],
       apply(ctx) {
         const style = document.createElement('style')
-        style.setAttribute('data-plugin-css', 'dsh-bili-scroll')
+        style.setAttribute('data-plugin-css', 'dsh-bili-scroll-yanann')
         style.textContent = CSS
         document.head.appendChild(style)
-        ctx.effect(() => () => style.remove(), 'dsh-bili-scroll: 设置页样式')
+        ctx.effect(() => () => style.remove(), 'dsh-bili-scroll-yanann: 设置页样式')
 
         // ⭐ 2026-10-25：窗口回到前台就重查「这个会话在哪个工作区」——
         //    用户在设置里改了工作区后，不用刷新整页，切回来一会儿 tab 就跟着挪。
@@ -1061,7 +1074,7 @@ function WatchTab() {
         ctx.effect(() => () => {
           window.removeEventListener('focus', bumpOnFocus)
           document.removeEventListener('visibilitychange', bumpOnVisible)
-        }, 'dsh-bili-scroll: 工作区缓存失效')
+        }, 'dsh-bili-scroll-yanann: 工作区缓存失效')
 
         // ⭐ 进「设置」：label 就是左侧导航里那一项（抄 dsh-meme 的写法）
         const slots = (typeof ctx.get === 'function' ? ctx.get('slots') : undefined) || ctx.slots

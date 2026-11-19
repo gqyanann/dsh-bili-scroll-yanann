@@ -1,7 +1,7 @@
 {
-  "name": "dsh-bili-scroll",
-  "version": "2.5.2",
-  "description": "DSH 插件：每天替你刷一轮 B站 —— 读字幕挑出值得的、写一份日报，值得的就 @ 你",
+  "name": "dsh-bili-scroll-yanann",
+  "version": "2.5.5",
+  "description": "DSH 插件：每天替你刷一轮 B站（yanann 分支）—— 模型桥接（值班轮自动接入主 profile 的 provider）+ 评论/@ 开关拆分 + 人设同步",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -12,11 +12,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/c1overzz/dsh-bili-scroll.git"
+    "url": "git+https://github.com/gqyanann/dsh-bili-scroll-yanann.git"
   },
-  "homepage": "https://github.com/c1overzz/dsh-bili-scroll#readme",
+  "homepage": "https://github.com/gqyanann/dsh-bili-scroll-yanann#readme",
   "bugs": {
-    "url": "https://github.com/c1overzz/dsh-bili-scroll/issues"
+    "url": "https://github.com/gqyanann/dsh-bili-scroll-yanann/issues"
   },
   "license": "MIT",
   "type": "module",

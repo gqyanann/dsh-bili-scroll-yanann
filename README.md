@@ -1,4 +1,10 @@
-# dsh-bili-scroll ｜ 刷B站
+# dsh-bili-scroll-yanann ｜ 刷B站（yanann 分支）
+
+> 🍴 **这是 fork**：基于 [dsh-bili-scroll](https://github.com/c1overzz/dsh-bili-scroll) 改的分支，包名 dsh-bili-scroll-yanann。
+> 与原版的三处不同：
+> 1. **模型桥接** —— 「用哪个模型跑」列出主 profile 里接的全部 provider；选了非原生的，值班轮会临时把它的驱动接进来（配置块 / file:// 插件包，只活在这一轮，不改你的 profile）。标「自动接入」的就是。
+> 2. **评论/@ 开关拆分** —— 「自动评论」与「评论时 @ 你」是两个独立开关，默认都关。@ 不再跟着评论走，关着就只留评论、不打扰你。
+> 3. **人设同步** —— 值班轮默认读主会话那份人设正本（~/.dsh/memory/behavior/），不再依赖会漂的 PERSONA.md 快照。
 
 > **先看三行**
 > - 需要 **dsh ≥ `0.1.7-rc.1`**（本机是 `0.1.7-rc.2`）。⚠️ 版本不满足时，**内核会静默跳过这个插件** —— 装了跟没装一样，不会报错。
@@ -15,7 +21,7 @@
 
 > 🎬 演示视频：**https://www.bilibili.com/video/BV1d8pU6xEZX/**　·　💬 交流群（QQ）：**1128547307**
 >
-> DSH 插件：**每天替你刷一轮 B站** —— 它自己搜、**读字幕原文**判断、把值得的写成报告，特别值得的会留一条评论 **@ 你**。
+> DSH 插件：**每天替你刷一轮 B站** —— 它自己搜、**读字幕原文**判断、把值得的写成报告，特别值得的会留一条评论（要不要在评论里 **@ 你**，另有一个**默认关**的开关）。
 > **你收到的每一条 @，都是它先筛过一遍的。**
 
 ## 它做什么
@@ -24,7 +30,8 @@
 - **逐条读字幕原文再判断**（不看摘要）；没字幕的**演示类**视频会先从 B站 自带的故事板**抽几帧看画面**；
   实在读不到内容才跳过 —— 或者你开了「本地转写」
 - 写一份 Markdown 报告到 `out/<日期>.md`：每条含「为什么值得」+「它自己的一句话」；每条的段首固定写成 `### BV号` —— 插件数今天挑了几条，数的就是这些标题行
-- 开着「自动评论」时，每轮发一条评论、**@ 你**一次（默认每轮 1 条，设置页可调到每轮最多 20 条）
+- 开着「自动评论」时，每轮发一条评论（默认每轮 1 条，设置页可调到每轮最多 20 条）
+- 再开「评论时 @ 你」（**默认关**），评论正文里才会 **@ 你**一次 —— 关着就只留评论、不 @，免得每条都去打扰一次
 - 可以在**峰谷时段自动跑**（DeepSeek 的优惠时段），省 token
 
 ## 装之前（一条前提，30 秒）
@@ -46,17 +53,16 @@
 
 ## 装
 
-
-> 🔴 **先看这条：npm 上还是旧版（0.1.7），别用 `add dsh-bili-scroll` 装。**
-> 我们的 npm 发布账号还在申诉里（工单 4880295），2026-10-17 之后的新版本**只能**从下面两条装。
+> 🔴 **这是 fork，npm 上没有这个包** —— 别用 `add dsh-bili-scroll`（那会装回原版、丢掉这里的改动）。
+> 只能从本仓库的 GitHub 地址装：
 
 ```bash
-# ⭐ 首选：Release 里的 tgz 直链（不需要 git，也不会被 pnpm 拦构建脚本）
-dsh plugin --profile web add https://github.com/c1overzz/dsh-bili-scroll/releases/download/v2.0.2/dsh-bili-scroll-2.0.2.tgz
-
-# 备选：git 方式（需要机器上装了 git；pnpm 10 可能拦它的构建脚本）
-dsh plugin --profile web add github:c1overzz/dsh-bili-scroll
+dsh plugin --profile web add github:gqyanann/dsh-bili-scroll-yanann
 ```
+
+> 需要机器上装了 git（pnpm 要调 `git ls-remote`）；**装完必须重启一次 dsh**。
+> 连不上 GitHub 的话，把仓库地址前面加镜像：`https://gh-proxy.com/https://github.com/gqyanann/dsh-bili-scroll-yanann`。
+> 最省事：把这个仓库链接贴给你自己的 dsh，说「**帮我装这个插件**」。
 
 > 连不上 github 的话，在链接前面加镜像：`https://gh-proxy.com/`（实测可用，返回的是同一个文件）。
 > 版本号那一节会变，最新的下载地址在 **Releases** 页（`…/releases/latest`）。
@@ -78,7 +84,7 @@ dsh plugin --profile web add github:c1overzz/dsh-bili-scroll
 5. ⭐ **桌面版：装完设置页里根本不出现「刷B站」，日志只有一句 `1 entry did not activate … failed to import`** ——
    这是 0.1.3 及以前在桌面版上的一个真 bug：插件宿主半 import 的两个包是 *optional peer*，
    而桌面版 profile（`autoInstallPeers: false`）**不会装它们** ⇒ 插件整条不激活。
-   **0.1.4 起已修**（不再裸 import 那两个包）。⇒ 升级一次就好：`dsh plugin --profile desktop add dsh-bili-scroll`。
+   **0.1.4 起已修**（不再裸 import 那两个包）。⇒ 升级一次就好：`dsh plugin --profile desktop add github:gqyanann/dsh-bili-scroll-yanann`。
    ⚠️ 我们自己也只在 **npm 0.1.7-rc.x + web profile** 上实测过；桌面版这条路靠用户反馈修好的 ——
    装完还是不行的话，把 `duty.log` 里那几行发来（里面会写清楚"宿主依赖是从哪儿取的"）。
 
@@ -98,7 +104,7 @@ dsh plugin --profile web add github:c1overzz/dsh-bili-scroll
 |---|---|
 | **日常** | **峰谷自动刷**（总开关，打开才展开「中午 12–14」「晚上 18–09」两个子开关）· **每天最多挑几条**（0 = 只手动）· **它刷过的视频**（卡片墙 + 档位/状态筛选 + 分页） |
 | **偏好** | **它按什么说话（人设提示词）** ← 想让它像谁就写在这儿，留空按中性说话 · **关注关键词**（一行一个）· **自动收藏到**（可选收藏夹）· **日报写多细**（完整 / 薄版 / 不写）· 下面一个**保存**按钮 |
-| **互动** | **自动评论并 @ 你**（默认关）· **回复评论**（默认关，只回楼中楼）· **投递方式**（只私信 = 默认 / 只发评论 / 两边都发）· **私信发给谁（UID）**（可留空，用昵称自动查）· **私信双向**（默认关，开了它会读你的私信并回一句） |
+| **互动** | **自动评论**（默认关）· **评论时 @ 你**（**默认关**，只有它开了评论里才会 @）· **回复评论**（默认关，只回楼中楼）· **投递方式**（只私信 = 默认 / 只发评论 / 两边都发）· **私信发给谁（UID）**（可留空，用昵称自动查）· **私信双向**（默认关，开了它会读你的私信并回一句） |
 | **高级** | **环境与账号**（装主依赖 / 测一下 / 检查更新 / 扫码登录）· **复制诊断信息** · **环境自检** · **它的地盘**（家目录、报告、复核评论、打开文件夹）· 工作区（老用户才需要） |
 
 > ⭐ 这些设置写在 `<DSH_HOME>/bili-duty/config.json`；在插件这一页改，就以这一页为准。
@@ -139,12 +145,13 @@ dsh plugin --profile web add github:c1overzz/dsh-bili-scroll
 
 1. **先确认前提**：机器上有 `Python 3.10+` 或 `uv` 吗？（查 `python --version` / `uv --version`）
    两个都没有 ⇒ **建议装 `uv`**（单文件 exe、免管理员、能自带 Python）；
-2. **装插件**：`dsh plugin --profile web add github:c1overzz/dsh-bili-scroll`
+2. **装插件**：`dsh plugin --profile web add github:gqyanann/dsh-bili-scroll-yanann`
    （npm 上的 `dsh-bili-scroll` 同名同内容，审核通过后用 `add dsh-bili-scroll` 更省事）
 3. ⚠️ **必须提醒用户重启一次 dsh** —— bundle 层要重启才组装，不重启插件不会生效；
 4. 重启后请用户进 **设置 → 刷B站**：先点「**装依赖**」（几十秒，进度就显示在页面下面）、再点「**扫码登录**」
    （手机 B 站扫码，**确认时选"记住我 / 长期"**）；
-5. **不要**替用户打开「自动评论并 @ 你」—— 那是拿用户的号说话。要用得让用户自己在设置里填「要 @ 谁」。
+5. **不要**替用户打开「自动评论」—— 那是拿用户的号在别人视频下面说话。要用得让用户自己在设置里开；
+   「评论时 @ 你」**默认关**，要带 @ 也得用户自己开，别替他打开。
 
 ## 依赖与致谢
 
@@ -166,7 +173,7 @@ MIT（内置的 `vendor/bilibili-mcp/` 另见该目录下的 LICENSE）
 
 - **遇到问题先去群里问一句** —— 安装、报错、设置这些，群里大多有人踩过；比自己从头试快得多。
   - **QQ 交流群：1128547307**
-- **确实像 bug 的**（能复现、有报错原文），欢迎开 [Issue](https://github.com/c1overzz/dsh-bili-scroll/issues/new)：
+- **确实像 bug 的**（能复现、有报错原文），欢迎开 [Issue](https://github.com/gqyanann/dsh-bili-scroll-yanann/issues/new)：
   请带上 **dsh 版本 / 插件版本（设置页顶部徽章）/ 系统（web 还是桌面版）/ 报错原文或 `duty.log` 最后几十行**。
   有这个我基本一轮就能定位；只说"装不上"，通常要来回问三四次。
 - **想改进它**：欢迎 PR。⚠️ 但请**一件事一个 PR**（不要一个 PR 塞五个功能），
