@@ -39,6 +39,7 @@ import { loginStart, loginPoll, saveCredential, renderQrPng } from './lib/login.
 import { resolveUid } from './lib/uid.mjs'
 import { loadCred as dmCred, listSessions as dmList, fetchMsgs as dmFetch } from './lib/dm.mjs'
 import { ensureUv } from './lib/uvfetch.mjs'
+import { humanToneBlock } from './lib/human-tone.mjs'
 
 export const name = 'bili-scroll'
 // attachments / llm 故意**不**列进 inject：它们只在看图时才用 ctx.get 取，
@@ -81,6 +82,12 @@ export const Config = !z ? undefined : z.object({
   mentionName: z.string().default('').extra('volatile', true),
   /** 关注关键词（空了用章程里默认那几组） */
   keywords: z.array(z.string()).default([]).extra('volatile', true),
+  /** 2.5.6：keyword 怎么用 —— llm=当主题让模型按语义拆搜索词 / fixed=原样当搜索词 */
+  keywordMode: z.string().default('llm').extra('volatile', true),
+  /** ⭐ 人味开关（默认开）：把 fish-tone/flavor/fishtalk/memewiki 的规则蒸馏进评论/私信写作提示 */
+  humanTone: z.boolean().default(true).extra('volatile', true),
+  /** 2.5.6：钉住的模型用哪个思考档位（off/low/medium/high/max）；留空=不指定 */
+  modelEffort: z.string().default('').extra('volatile', true),
   /** Python：指向 venv 里的那个最好 */
   pythonPath: z.string().default('python').extra('volatile', true),
   /** dsh 的 bin.js（不填就试自动探测，再退化成 shell 里的 dsh） */
@@ -277,7 +284,7 @@ function reportMeta() {
     personaPrompt: '',
     perDay: 5, peakValley: false, noon: true, night: true, autoComment: false, commentMention: false, transcribe: false, asrModel: 'small',
     dmMode: 'only', dmUid: 0,
-    keywords: [], commentPerRound: 1, mentionName: '', pythonPath: 'python', dshBin: '', headlessProfile: 'headless', overlayMcp: true, workspace: '', reportLevel: 'full', replyToComments: false, replyPerRound: 1, favFolderId: 0,
+    keywords: [], keywordMode: 'llm', humanTone: true, modelEffort: '', commentPerRound: 1, mentionName: '', pythonPath: 'python', dshBin: '', headlessProfile: 'headless', overlayMcp: true, workspace: '', reportLevel: 'full', replyToComments: false, replyPerRound: 1, favFolderId: 0,
     // ⭐ 2.3.0：手动轮 / 抓取量 / 排除词 / 评论长度 —— 少一项 normalize 就会把用户存的值丢掉
     manualMax: 3, manualCooldownMin: 3, searchSort: 'pubdate', searchPages: 2, fetchPerRound: 8, excludeWords: [], commentLength: 'medium',
     modelProvider: '', modelName: '', runTimeoutMinutes: 20,
@@ -311,6 +318,7 @@ function reportMeta() {
     const p = { ...patch }
     if ('perDay' in p) p.perDay = Math.max(0, Math.min(Number(p.perDay) || 0, 50))
     if ('reportLevel' in p) p.reportLevel = ['full', 'brief', 'off'].includes(String(p.reportLevel)) ? String(p.reportLevel) : 'full'
+    if ('keywordMode' in p) p.keywordMode = ['llm', 'fixed'].includes(String(p.keywordMode)) ? String(p.keywordMode) : 'llm'
     // ⭐ 2.0.5（issue #89）：人设上限 8000 → 60000；**截断时要出声**（以前静默砍，用户以为写进去了 ✗）
     if ('personaPrompt' in p) {
       const raw = String(p.personaPrompt || '')
@@ -333,6 +341,8 @@ function reportMeta() {
     //    这里**不校验合法性** —— 校验失败会把整条插件卡在设置页之外
     if ('modelProvider' in p) p.modelProvider = String(p.modelProvider || '').trim().slice(0, 120)
     if ('modelName' in p) p.modelName = String(p.modelName || '').trim().slice(0, 160)
+    if ('humanTone' in p) p.humanTone = Boolean(p.humanTone)
+    if ('modelEffort' in p) p.modelEffort = ['off', 'low', 'medium', 'high', 'max'].includes(String(p.modelEffort)) ? String(p.modelEffort) : ''
     if ('runTimeoutMinutes' in p) p.runTimeoutMinutes = Math.max(1, Math.min(Number(p.runTimeoutMinutes) || 20, 120))
     return p
   }
@@ -876,7 +886,7 @@ function reportMeta() {
   tool({
     name: 'bili_config',
     description: '读 / 改「刷B站」的设置。不给 `patch` 就是读；给了就改（只认 schema 里的字段）。\n'
-      + '例：`{"perDay":5,"peakValley":true,"noon":true,"night":true,"autoComment":false,"commentMention":false,"transcribe":false,"keywords":["DeepSeek Harness"]}`；'
+      + '例：`{"perDay":5,"peakValley":true,"noon":true,"night":true,"autoComment":false,"commentMention":false,"transcribe":false,"keywords":["DeepSeek Harness"],"keywordMode":"llm"}`；'
       + '私信投递：`{"dmMode":"only","dmUid":12345678}`（dmMode = off / only / both）；'
       + '⭐ 指定这一轮用哪个模型：`{"modelProvider":"deepseek-account","modelName":"deepseek-flash"}`'
       + '（两个都留空 = 跟随你当前会话选的模型；会话的 provider 在自带的 `bili-duty` profile 里没有时，那一轮改用 DeepSeek 兜底，并在 `status.model.sessionIgnored` 里标出来。'
@@ -1174,6 +1184,19 @@ function reportMeta() {
       charterText = readFileSync(duty, 'utf8').split('<家目录>').join(stateDir)
     } catch { /* 读不到就退回"让它自己读路径"（下面提示词里会说） */ }
     const kws = Array.isArray(cfg.keywords) ? cfg.keywords.filter(Boolean) : []
+    // 2.5.6 自由描述开关：llm=当主题让模型按语义拆搜索词；fixed=原样当搜索词
+    const kwLine = (() => {
+      if (!kws.length) return '没填关键词 ⇒ **这一轮用 bili_recommend 刷首页推荐流**（不要用 bili_search 搜固定词）。'
+      if (String(cfg.keywordMode) === 'fixed') {
+        return '关键词用这些（**原样**当搜索词，每行一个，别改写）：' + kws.join('、') + '（用 bili_search 搜）。'
+      }
+      return '下面这些是使用者填的**关注主题**（不是现成的搜索词，可以用一整句自然语言描述）：'
+        + '\n  - ' + kws.join('\n  - ')
+        + '\n  ⇒ **你自己按语义把它们拆成多个更具体的搜索词**，分批去搜（一轮里换 2~4 组不同组合，别只用一组就下结论）；'
+        + '每组的字落在「领域 + 具体内容」上（例如大模型论文可试 ' + String.fromCharCode(96) + '大模型 论文精读' + String.fromCharCode(96) + '、' + String.fromCharCode(96) + 'LLM 顶会 解读' + String.fromCharCode(96) + '、' + String.fromCharCode(96) + 'ACL 论文 讲解' + String.fromCharCode(96) + ' 这类），'
+        + '避开「入门 / 教程 / 毕设 / 水论文」这些一看就是流量词的写法。'
+        + '每次搜索都用 keyword 参数传你现编的那个词——**不要**把使用者这行原样丢进去。'
+    })()
     // ⭐ 开场先让它读**工作区**的 AGENTS.md —— 这一轮的工作目录就是使用者的工作区，
     //    AGENTS.md 本来就会自动注入；这里再点一句，保证它真按使用者的设定来（别人的设定同理）。
     // ⭐ 那一轮的工作目录是**插件家**（沙箱只让它写自己工作目录里的东西 ✗），
@@ -1300,12 +1323,12 @@ function reportMeta() {
               + `\n\n评论长度：${({ short: '短（≤15 字）', medium: '中（≤40 字，默认）', long: '长（≤100 字）' })[cfg.commentLength] || '中（≤40 字，默认）'} —— 超了要自己删到这条线内。`
       // ⭐ 2026-10-24：留空不再用内置关键词（那会让所有用户刷同一批视频、评论区扎堆）
       //    ⇒ 留空 = 用 `bili_recommend` 刷**这个账号的首页推荐流**，按各自画像天然散开 ✓
+      + kwLine
       + (kws.length
-        ? `关键词用这些：${kws.join('、')}（用 bili_search 搜）。`
-        + `排序用 ${cfg.searchSort || 'pubdate'}（pubdate=最新 · click=播放 · dm=弹幕 · totalrank=综合）；`
+        ? `排序用 ${cfg.searchSort || 'pubdate'}（pubdate=最新 · click=播放 · dm=弹幕 · totalrank=综合）；`
         + `翻页：${Math.max(1, Number(cfg.searchPages) || 2)} 页 —— 用 bili_search(page=1..N)，每页扫一眼标题再决定，别只看第一页；`
         + `这一轮最多**细看** ${Math.max(1, Number(cfg.fetchPerRound) || 8)} 条（读字幕 / 评论都算一次请求），其余的只扫标题，别把候选全读一遍；`
-        : '没填关键词 ⇒ **这一轮用 bili_recommend 刷首页推荐流**（不要用 bili_search 搜固定词）。')
+        : '')
       + `本地转写：${cfg.transcribe
         ? (asrReadyNow()
           ? '开着，而且装好了（没字幕的视频用家里那份 asr.py 转，命令见章程）'
@@ -1329,6 +1352,8 @@ function reportMeta() {
           return `⭐ **你以前发过的评论**（写新的之前先看一遍：**别用相同的开头、别套同一个句式**，它应该越来越像"这一个它"而不是模板）：` + bodies.map((b) => '「' + b.slice(0, 60) + '」').join(' ') + '。'
         } catch { return '' }
       })()
+      // ⭐ 人味：把 fish-tone / flavor / fishtalk / memewiki 的效果蒸馏进写作提示（默认开）
+      + (cfg.humanTone === false ? '' : humanToneBlock())
       + `自动评论是${commentOn
         ? `**开着的**（每轮最多 ${cfg.commentPerRound} 条，每条 150 字内）`
         : (dmModeEff === 'only'
@@ -1522,7 +1547,8 @@ function reportMeta() {
   const pinnedModel = () => {
     const provider = String(cfg.modelProvider || '').trim()
     const model = String(cfg.modelName || '').trim()
-    return (provider && model) ? { provider, model } : null
+    const effort = String(cfg.modelEffort || '').trim()
+    return (provider && model) ? { provider, model, ...(effort ? { reasoningEffort: effort } : {}) } : null
   }
   /** 跟随当前会话 */
   const sessionModel = () => {
@@ -2214,6 +2240,7 @@ function reportMeta() {
       + '这是 B站 私信里、账号持有者本人发来的一句话：' + JSON.stringify(raw)
       + (bv ? `\n里面有个视频 ${bv}：用 bili_subtitle 读一下它的字幕再回，说点具体的。` : '')
       + `\n用 bili_send_message 回他一句（uid=${Number(fromUid)}），100 字以内，像聊天。`
+      + (cfg.humanTone === false ? '' : humanToneBlock())
       + '\n⚠️ 只回纯文本：**不要 markdown 星号/加粗**、不要括号里写"（多少字…可继续发送…）"这类说明，不要复述这条要求。'
   }
 
@@ -3164,7 +3191,7 @@ function reportMeta() {
       for (const k of Object.keys(patch)) {
         if (!isBlank(patch[k])) continue
         // ⭐ 本地补丁：模型这两个字段的"空"是**合法值**（= 跟随当前会话），不该被空值保护挡住
-        if (k === 'modelProvider' || k === 'modelName') continue
+        if (k === 'modelProvider' || k === 'modelName' || k === 'modelEffort') continue
         const cur = (cfg[k] !== undefined && cfg[k] !== null) ? cfg[k] : savedForGuard[k]
         const curNotEmpty = cur !== '' && cur !== null && cur !== undefined && !(Array.isArray(cur) && cur.length === 0)
         if (curNotEmpty && !clears.includes(k)) {

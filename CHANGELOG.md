@@ -1,3 +1,21 @@
+## 2.5.6-yanann — 2026-11-21（yanann fork）
+
+**① 模型选择器改成两段式 —— 先选 provider 再选 model，还能钉思考档位**
+原来一个下拉把 provider 和 model 拼成 `provider|model` 一个值，选不了「该 provider 默认」、也看不了当前值。现在拆成两段：先选 provider，第二个下拉才跟着列它的 model；加了思考档位（off/low/medium/high/max，空=不指定）和「保存模型」按钮。手填的 provider 不在清单里时，会标「（当前值，已不在清单里）」保住不丢。
+
+**② 人味语气开关 —— 评论/私信写得更像真人（默认开）**
+新增 lib/human-tone.mjs：值班轮跑在最小权限 profile，那几个人味插件（fish-tone / flavor / fishtalk / memewiki）要 webServer+tools 塞不进去，现在由宿主在组装提示词时读它们的正本、把效果蒸馏成文字喂进写作提示。默认开，关了就不接。实测：11-20 一轮两条评论，口语、有具体画面、末尾挂关系词，比无人味块时更像真人。
+
+**③ 关键词用法 —— 当「主题」还是当「现成搜索词」**
+新增 keywordMode 字段（llm=当主题让模型按语义拆搜索词 / fixed=原样当搜索词，默认 llm）。llm 时模型自己把主题拆成多个更具体的搜索词、一轮换 2~4 组去搜；fixed 时每行原样拿去搜。宽泛的词（如「有关大模型的论文」）在 fixed 下搜回来多半是入门教程，页面上写了提示。
+
+**改**
+- 模型选择器、关键词用法、人味开关都挪到「高级」分组，和「日常」分开 —— 不是每天会动的东西。
+- 空值保护把 modelEffort 也列进合法空值（和 modelProvider/modelName 一样），否则清不掉思考档位。
+- bili_config 的示例里补上 keywordMode 字段。
+
+---
+
 ## 2.5.5-yanann — 2026-11-19（yanann fork）
 
 本仓库是 [dsh-bili-scroll](https://github.com/c1overzz/dsh-bili-scroll) 的 fork，包名 `dsh-bili-scroll-yanann`。三处改动：

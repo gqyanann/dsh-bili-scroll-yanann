@@ -92,6 +92,12 @@ window.__ModuleLoader__.load({
 select[data-bd-input]{color-scheme:light dark;}
 select[data-bd-input] option,select[data-bd-input] optgroup{
   background-color:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1a1a1a);}
+[data-bd-select]{width:100%;box-sizing:border-box;padding:7px 9px;border-radius:8px;font-size:12px;
+  border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.14));
+  background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.12));color:inherit;font-family:inherit;cursor:pointer;}
+[data-bd-select]:focus{outline:none;border-color:#3b82f6;}
+[data-bd-row2]{display:flex;gap:8px;}
+[data-bd-row2]>*{flex:1;min-width:0;}
 [data-bd-num]{width:88px;text-align:center;}
 [data-bd-btn]{padding:7px 12px;border-radius:8px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap;
   border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.16));
@@ -301,6 +307,8 @@ function WatchTab() {
       const [mention, setMention] = React.useState(null)
       const [mProv, setMProv] = React.useState(null)      // 手填模型的 provider（只在读不到模型列表时露出来）
       const [mName, setMName] = React.useState(null)      // 手填模型的 model id
+      const [mEffort, setMEffort] = React.useState(null)   // 思考档位（空 = 不指定）
+      const [kwMode, setKwMode] = React.useState(null)     // 关键词用法：llm / fixed
       const [login, setLogin] = React.useState(null)
       const [runNote, setRunNote] = React.useState(null)
       const [report, setReport] = React.useState(null)        // 非 null = 报告已展开   // 顶部那行状态（跑一轮/装依赖的反馈原来在最底下，看不见）
@@ -335,6 +343,8 @@ function WatchTab() {
         if (cfg && mention === null) setMention(cfg.mentionName || '')
         if (cfg && mProv === null) setMProv(cfg.modelProvider || '')
         if (cfg && mName === null) setMName(cfg.modelName || '')
+        if (cfg && mEffort === null) setMEffort(cfg.modelEffort || '')
+        if (cfg && kwMode === null) setKwMode(cfg.keywordMode || 'llm')
         if (cfg && dmUid === null) setDmUid(cfg.dmUid ? String(cfg.dmUid) : '')
         if (cfg && dmMode === null) setDmMode(cfg.dmMode || 'only')
         if (cfg && dmWatch === null) setDmWatch(cfg.dmWatch !== false)   // 2.0 起默认开
@@ -359,7 +369,7 @@ function WatchTab() {
       // ⭐ 2026-10-23：可选模型列表（宿主从 llm 服务里问出来）—— 同样只读一次
       React.useEffect(() => {
         if (modelList !== null) return
-        jget('/models').then((r) => { if (alive.current) setModelList(r && r.ok ? (r.providers || []) : []) })
+        jget('/models').then((r) => { if (alive.current) { setModelList(r && r.ok ? (r.providers || []) : []); const cur = (r && r.chosen) || {}; setMProv((v) => (v === null ? String(cur.provider || '') : v)); setMName((v) => (v === null ? String(cur.model || '') : v)); setMEffort((v) => (v === null ? String(cur.reasoningEffort || '') : v)) } })
           .catch(() => { if (alive.current) setModelList([]) })
       }, [modelList])
 
@@ -604,6 +614,11 @@ function WatchTab() {
         await patch({ keywords: list, excludeWords: list2, commentLength: String(cLen || 'medium'), searchSort: String(fSort || 'pubdate'), personaPrompt: String(persona || '').trim(), ...(clear.length ? { clear } : {}) }, '关键词 / 排除词 / 人设')
       }
 
+      // ⭐ 2.5.6：模型选择器（照 jojoman 的两段式，保存 provider/model/effort）
+      const onSaveModel = async () => {
+        await patch({ modelProvider: String(mProv || '').trim(), modelName: String(mName || '').trim(), modelEffort: String(mEffort || '').trim() }, '模型')
+      }
+
       if (!cfg) {
         return h('div', { 'data-bd-page': '' },
         // ⭐ 2026-10-28：提示改成吸顶固定在最上面 —— 以前它挨着「保存」，往下滚到某个开关就看不见了（他报「绿字没了」）
@@ -627,9 +642,6 @@ function WatchTab() {
        *    'yes' 是白名单里的（值班轮一定有），'maybe' 是宿主有、但值班那个 profile 装没装看不到。
        *    出厂的 bili-duty 上后端不给 'maybe'，只有自建 profile 或改过 bundles 的模板才有。 */
       const usableList = (modelList || [])
-      const modelOptions = []
-      for (const p of usableList) for (const m of (p.models || [])) modelOptions.push(p.id + '|' + m.id)
-      const modelValue = (cfg.modelProvider && cfg.modelName) ? String(cfg.modelProvider) + '|' + String(cfg.modelName) : ''
       /* ⭐ 2026-11-04：工作区下拉的当前值 —— 配置里存的可能是带斜杠/反斜杠的路径，和注册表里的写法不一定一样 */
       const normWs = (x) => { let v = String(x || '').split(String.fromCharCode(92)).join('/'); while (v.endsWith('/')) v = v.slice(0, -1); return v.toLowerCase() }
       const wsValue = (() => {
@@ -646,12 +658,6 @@ function WatchTab() {
         const base = (p.name || p.id) + (PROVIDER_HINT[p.id] || '')
         if (p.usable === 'bridge') return base + BRIDGE_TAG
         return p.usable === 'maybe' ? base + UNCERTAIN_TAG : base
-      }
-      const pickModel = (v) => {
-        if (!v) { patch({ modelProvider: '', modelName: '' }, '模型'); return }
-        const i = v.indexOf('|')
-        if (i < 0) return
-        patch({ modelProvider: v.slice(0, i), modelName: v.slice(i + 1) }, '模型')
       }
       /* ⭐ 2026-10-23：现在这一轮已经跑了多久（宿主挡并发 + 超时自动收） */
       const runMinutes = (st && st.running)
@@ -725,30 +731,45 @@ function WatchTab() {
             })),
           st.lastRunAt ? h('div', { 'data-bd-note': '' }, `上次跑：${new Date(st.lastRunAt).toLocaleString('zh-CN')}`) : null),
 
-        /* ── 用哪个模型跑 ──（⭐ 2026-11-04：挪到「高级」—— 它装的时候定一次就好，不是每天会动的东西；摆在「日常」里会让人以为要天天调） */
+        /* ── 用哪个模型跑 ──（2.5.6：照 jojoman 两段式选择器；保留自动接入标签与说明） */
         h('div', { 'data-bd-sec': '', 'data-bd-group': 'adv', 'data-bd-away': tab === 'adv' ? undefined : '' },
           h('div', { 'data-bd-h': '' }, '用哪个模型跑'),
-          h('select', {
-            'data-bd-input': '', value: modelValue,
-            onChange: (e) => pickModel(e.target.value),
-          },
-            h('option', { value: '' }, '跟随当前会话选的模型（默认）'),
-            (modelValue && modelOptions.indexOf(modelValue) < 0)
-              ? h('option', { value: modelValue }, modelValue.replace('|', ' / ') + '（当前设置）') : null,
-            ...usableList.map((p) => h('optgroup', { key: p.id, label: providerLabel(p) },
-              (p.models && p.models.length)
-                ? p.models.map((m) => h('option', { key: p.id + '|' + m.id, value: p.id + '|' + m.id },
-                  (m.name && m.name !== m.id) ? m.name + '（' + m.id + '）' : m.id))
-                : h('option', { key: p.id + '|--', value: '', disabled: true }, '（没读到模型名 —— 可在下面手填）')))),
-          h('div', { 'data-bd-note': '' },
-            '它每轮是另起一个 headless 会话跑的 —— 默认用你在会话里选的那个模型；'
-            + '想让它固定用某个（比如更省 / 更强），就在这里选。改完下一轮生效，不用重启。'),
+          (() => {
+            const provs = usableList
+            const cur = provs.find((p) => p.id === mProv)
+            const mlist = cur ? (cur.models || []) : []
+            const isCustom = Boolean(mProv) && !cur
+            return h('div', { 'data-bd-sub': '' },
+              h('div', { 'data-bd-note': '' },
+                '它每轮是另起一个 headless 会话跑的 —— 默认用你在会话里选的那个模型；想固定用某个就在这里选。'),
+              h('div', { 'data-bd-row2': '' },
+                h('select', { 'data-bd-select': '', value: mProv || '',
+                  onChange: (e) => { setMProv(e.target.value); setMName('') } },
+                  h('option', { value: '' }, '（跟随当前会话 / profile 默认）'),
+                  ...provs.map((p) => h('option', { key: p.id, value: p.id }, providerLabel(p))),
+                  isCustom ? h('option', { value: mProv }, mProv + '（当前值，已不在清单里）') : null),
+                h('select', { 'data-bd-select': '', value: mName || '', disabled: !mProv,
+                  onChange: (e) => setMName(e.target.value) },
+                  h('option', { value: '' }, mProv ? '（该 provider 默认）' : '（先选 provider）'),
+                  ...mlist.map((m) => h('option', { key: m.id, value: m.id },
+                    (m.name && m.name !== m.id) ? m.name + '（' + m.id + '）' : m.id)),
+                  (mName && !mlist.some((m) => m.id === mName))
+                    ? h('option', { value: mName }, mName + '（当前值，已不在清单里）') : null)),
+              h('div', { 'data-bd-row2': '' },
+                h('select', { 'data-bd-select': '', value: mEffort || '',
+                  onChange: (e) => setMEffort(e.target.value) },
+                  h('option', { value: '' }, '（思考档位：不指定）'),
+                  ...['off', 'low', 'medium', 'high', 'max'].map((x) => h('option', { key: x, value: x }, x))),
+                h('button', { 'data-bd-btn': '', 'data-primary': '', disabled: Boolean(busy), onClick: onSaveModel }, '保存模型')),
+              h('div', { 'data-bd-note': '' },
+                mProv && mName ? '当前：' + mProv + ' / ' + mName + (mEffort ? ' · ' + mEffort : '')
+                  : '当前：跟随当前会话（profile 默认）'))
+            })(),
           h('div', { 'data-bd-note': '' },
             '这里列的是你在主 profile 里接的全部模型。值班轮跑在另一个最小 profile（默认 bili-duty），'
             + '自带只有 DeepSeek 两条 ⇒ 选别的会标「自动接入」：那一轮会临时把它的适配器接进来（只活在这一次，不改你的 profile、也不用重装）。'),
           h('div', { 'data-bd-note': '' },
-            '标「自动接入」的如果那一轮还是失败，原因会写进 duty.log 和当天的占位报告；'
-            + '钉了就不会被悄悄换掉 —— 实在跑不起来时，改回「跟随当前会话」最稳（会话的模型用不了会用 DeepSeek 兜底）。'),
+            '标「自动接入」的如果那一轮还是失败，原因会写进 duty.log 和当天的占位报告；钉了就不会被悄悄换掉 —— 实在跑不起来时，改回跟随最稳。'),
           st.model && st.model.ignored ? h('div', { 'data-bd-msg': '', 'data-warn': '' },
             '你指定的 ' + st.model.ignored.provider + ' / ' + st.model.ignored.model
             + ' 刷B站这一轮用不了（值班那个 profile 里没有这个适配器）⇒ 已自动改回'
@@ -758,31 +779,21 @@ function WatchTab() {
           st.model && st.model.source === 'fallback' ? h('div', { 'data-bd-msg': '', 'data-warn': '' },
             '你当前会话用的模型'
             + (st.model.sessionIgnored ? ' ' + st.model.sessionIgnored.provider + ' / ' + st.model.sessionIgnored.model : '')
-            + ' 刷B站这一轮用不了（值班那个 profile 里没有这个适配器）⇒ 这一轮会改用 '
-            + st.model.provider + ' / ' + st.model.model + ' 跑，不会白跑。'
+            + ' 刷B站这一轮用不了 ⇒ 这一轮会改用 ' + st.model.provider + ' / ' + st.model.model + ' 跑，不会白跑。'
             + '想固定它的话，在上面选一个。') : null,
           modelList === null ? h('div', { 'data-bd-note': '' }, '模型列表读取中…') : null,
-          (modelList && usableList.length === 0)
-            ? h('div', { 'data-bd-note': '' }, '没读到可用的模型 —— 宿主里一个 provider 都没列出来。仍然可以「跟随当前会话」。') : null,
           modelList ? h('div', { 'data-bd-sub': '' },
             h('div', { 'data-bd-note': '' }, '列表里没有想要的？（有些 provider 不报模型名）可以直接手填 —— 两个都填才生效，留空 = 跟随当前会话：'),
             h('div', { 'data-bd-row': '' },
-              h('input', {
-                'data-bd-input': '', placeholder: 'provider（如 deepseek-account）', value: mProv ?? '',
-                onChange: (e) => setMProv(e.target.value),
-                onBlur: () => patch({ modelProvider: String(mProv || '').trim(), modelName: String(mName || '').trim() }, '模型'),
-              }),
-              h('input', {
-                'data-bd-input': '', placeholder: 'model（如 deepseek-flash）', value: mName ?? '',
-                onChange: (e) => setMName(e.target.value),
-                onBlur: () => patch({ modelProvider: String(mProv || '').trim(), modelName: String(mName || '').trim() }, '模型'),
-              }))) : null,
+              h('input', { 'data-bd-input': '', placeholder: 'provider（如 deepseek-account）', value: mProv || '',
+                onChange: (e) => setMProv(e.target.value), onBlur: onSaveModel }),
+              h('input', { 'data-bd-input': '', placeholder: 'model（如 deepseek-flash）', value: mName || '',
+                onChange: (e) => setMName(e.target.value), onBlur: onSaveModel }))): null,
           st.model ? h('div', { 'data-bd-note': '' },
             '下一轮会用：' + st.model.provider + ' / ' + st.model.model
+            + (st.model.reasoningEffort ? ' · ' + st.model.reasoningEffort : '')
             + (st.model.source === 'plugin' ? (st.model.likelyNoAdapter ? '（这里指定的；值班轮里多半没有它，见页面顶上的提示）' : '（这里指定的）')
-              : st.model.source === 'fallback' ? '（兜底，见上面的提示）'
-                : '（跟随当前会话）')) : null),
-
+              : st.model.source === 'fallback' ? '（兜底，见上面的提示）' : '（跟随当前会话）')) : null),
         /* ── 发言与转写 ── */
         h('div', { 'data-bd-sec': '', 'data-bd-group': 'social', 'data-bd-away': tab === 'social' ? undefined : '' },
           h('div', { 'data-bd-h': '' }, '它怎么把结果给你'),
@@ -893,6 +904,15 @@ function WatchTab() {
               h('div', { 'data-bd-note': '' }, st.asrInstalling ? '正在装转写依赖（进度）：' : '转写依赖的日志（末尾）—— 只有「没字幕的视频」用得到它：'),
               h('pre', { 'data-bd-pre': '' }, st.asrTail)) : null) : null),
 
+          /* ⭐ 2026-11-20：人味语气开关 —— 把 fish-tone/flavor/fishtalk/memewiki 的规则蒸馏进评论/私信写作提示 */
+          h('div', { 'data-bd-sep': '' }),
+          h(ToggleRow, {
+            label: '人味语气（评论 / 私信写得更像真人）',
+            note: '默认开。把鱼八股和 AI 腔压下去：说话松一点、句尾偶尔挂个小尾巴、不堆结构腔、不写套话；代码 / 数字 / 链接一个字不改。四个「人味插件」的规则改了会自动同步过来。',
+            on: sw('humanTone'),
+            onChange: (v) => patch({ humanTone: v }, '人味语气'),
+          }),
+
         /* ── 工作区（值班轮跑在哪儿 / 会话归到哪儿）── */
         h('div', { 'data-bd-sec': '', 'data-bd-group': 'taste', 'data-bd-away': tab === 'taste' ? undefined : '' },
           h('div', { 'data-bd-h': '' }, '工作区'),
@@ -915,9 +935,18 @@ function WatchTab() {
         h('div', { 'data-bd-sec': '', 'data-bd-group': 'taste', 'data-bd-away': tab === 'taste' ? undefined : '' },
           h('div', { 'data-bd-h': '' }, '关注什么'),
           h('textarea', {
-            'data-bd-input': '', rows: 5, placeholder: '一行一个关键词；留空 = 刷首页推荐流（像人一样随便逛）',
+            'data-bd-input': '', rows: 5,
+            placeholder: '一行一个主题；留空 = 刷首页推荐流（像人一样随便逛）\n例：\n有关大模型的论文\nDSH 插件',
             value: kws ?? '', onChange: (e) => setKws(e.target.value),
           }),
+          h('div', { 'data-bd-label': '' }, '这些字怎么用'),
+          h('select', { 'data-bd-input': '', value: kwMode || 'llm',
+            onChange: (e) => { setKwMode(e.target.value); patch({ keywordMode: e.target.value }, '关键词用法') } },
+            h('option', { value: 'llm' }, '当「主题」—— 让模型按语义自由组合搜索词（推荐）'),
+            h('option', { value: 'fixed' }, '当「现成搜索词」—— 每行原样拿去搜')),
+          h('div', { 'data-bd-note': '' }, (kwMode || 'llm') === 'fixed'
+            ? '每行会原样当搜索词。宽泛的词（如「有关大模型的论文」）搜回来多半是入门教程和水论文技巧。'
+            : '模型会按这些主题自己编几个更具体的搜索词、一轮里换 2~4 组去搜 —— 比原样丢一个宽泛词召回到的东西好得多。'),
           h('div', { 'data-bd-label': '' }, '排除词（一行一个）—— 标题 / UP / 简介里出现这些词的，整条跳过'),
           h('textarea', {
             'data-bd-input': '', rows: 3, placeholder: '一行一个词；留空 = 不过滤',
