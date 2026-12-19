@@ -170,3 +170,31 @@ test('人味块：humanTone 默认开 ⇒ prompt 里有人味块；关掉 ⇒ �
   }
 })
 
+test('UP 订阅池默认关：名单还在也不下发 UP 工具、不写进提示词', async () => {
+  const h = startHost({ upList: '123456\n精确昵称' })
+  const prompt = await h.round()
+  assert.ok(!prompt.includes('UP 订阅池已开'))
+  const overlay = readFileSync(join(h.stateDir, 'headless-overlay.yml'), 'utf8')
+  assert.ok(!overlay.includes('bili_up_feed'))
+})
+
+test('UP 订阅池开启且名单非空：提示词与白名单同步放开', async () => {
+  const h = startHost({ upFeed: true, upList: '123456\n精确昵称' })
+  const prompt = await h.round()
+  assert.ok(prompt.includes('UP 订阅池已开'))
+  assert.ok(prompt.includes('bili_up_feed'))
+  assert.ok(prompt.includes('精确昵称'))
+  assert.ok(prompt.includes('不等于质量保证'))
+  const overlay = readFileSync(join(h.stateDir, 'headless-overlay.yml'), 'utf8')
+  assert.ok(overlay.includes('bili_up_feed'))
+})
+
+test('UP 名单：限制 4000 字，显式 clear 可以清空', async () => {
+  const h = startHost()
+  let r = await h.call('POST', '/api/bili-duty/config', { upFeed: true, upList: 'x'.repeat(4100) })
+  assert.equal(r.config.upFeed, true)
+  assert.equal(r.config.upList.length, 4000)
+  r = await h.call('POST', '/api/bili-duty/config', { upList: '', clear: ['upList'] })
+  assert.equal(r.config.upList, '')
+})
+

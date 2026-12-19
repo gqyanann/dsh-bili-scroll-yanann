@@ -4,9 +4,10 @@
 // overlay 里的 provider 不是 DeepSeek 两条就打一行 NO_ADAPTER、退出码 1。数据全是合成的，不联网。
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { dayKey } from '../lib/state.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'bili-pin-'))
@@ -25,7 +26,8 @@ const at = process.argv.indexOf('--patch')
 const overlay = at > 0 ? readFileSync(process.argv[at + 1], 'utf8') : ''
 const m = overlay.match(/provider: '([^']*)'/)
 const provider = m ? m[1] : ''
-if (provider && !['deepseek-account', 'deepseek-official'].includes(provider)) {
+const bridgedMinekuai = provider === 'minekuai' && overlay.includes('- id: llm-pi-ai') && /^\\s+minekuai:/m.test(overlay)
+if (provider && !['deepseek-account', 'deepseek-official'].includes(provider) && !bridgedMinekuai) {
   process.stderr.write('dsh: NO_ADAPTER: no adapter registered for provider "' + provider + '"\\n')
   process.exit(1)
 }
@@ -42,21 +44,44 @@ after(() => {
   assert.deepEqual(strayFetches, [])
 })
 
-function startHost(cfg) {
+function startHost(cfg, { profilePatch = '', linkedProfile = false } = {}) {
   const home = mkdtempSync(join(root, 'home-'))
   const stateDir = join(home, 'bili-duty')
+  const profileHome = join(home, 'profiles', 'desktop')
   mkdirSync(join(stateDir, 'out'), { recursive: true })
   writeFileSync(join(stateDir, 'config.json'), JSON.stringify({
     dshBin: fakeDsh, dmWatch: false, manualCooldownMin: 0, dmUid: 12345, pythonPath: join(root, 'no-such-python'), ...cfg,
   }))
+  if (linkedProfile) {
+    mkdirSync(join(profileHome, 'node_modules'), { recursive: true })
+    const pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)))
+    symlinkSync(pluginRoot, join(profileHome, 'node_modules', 'dsh-bili-scroll-yanann'), 'junction')
+  }
+  if (profilePatch) writeFileSync(join(linkedProfile ? profileHome : home, 'cordis.patch.yml'), profilePatch)
   let handler = null
   const tools = new Map()
-  apply({
-    get: (k) => (k === 'dshHomePath' ? (...seg) => join(home, ...seg) : undefined),
-    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
-    tools: { register: (t) => { tools.set(t?.name, t); return () => {} } },
-    webServer: { register: (r) => { handler = r.handler; return () => {} } },
-  }, {})
+  const previousProfile = process.env.DSH_PROFILE
+  const previousProfileDir = process.env.DSH_PROFILE_DIR
+  if (linkedProfile) {
+    delete process.env.DSH_PROFILE
+    delete process.env.DSH_PROFILE_DIR
+  } else {
+    process.env.DSH_PROFILE = 'desktop'
+    process.env.DSH_PROFILE_DIR = home
+  }
+  try {
+    apply({
+      get: (k) => (k === 'dshHomePath' ? (...seg) => join(home, ...seg) : undefined),
+      effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+      tools: { register: (t) => { tools.set(t?.name, t); return () => {} } },
+      webServer: { register: (r) => { handler = r.handler; return () => {} } },
+    }, {})
+  } finally {
+    if (previousProfile === undefined) delete process.env.DSH_PROFILE
+    else process.env.DSH_PROFILE = previousProfile
+    if (previousProfileDir === undefined) delete process.env.DSH_PROFILE_DIR
+    else process.env.DSH_PROFILE_DIR = previousProfileDir
+  }
   const call = (method, path) => new Promise((resolve, reject) => {
     const req = { method, url: path, headers: {}, on: (ev, cb) => { if (ev === 'end') cb() } }
     handler(req, { writeHead: () => {}, end: (s) => resolve(JSON.parse(s)) }).catch(reject)
@@ -101,6 +126,30 @@ test('出厂 bili-duty + 钉了它没有的 provider：/status 和 bili_config �
   // 占位报告的诊断不被新加的这句带偏：认出的还是宿主那行的 provider
   const report = readFileSync(join(h.stateDir, 'out', `${dayKey()}.md`), 'utf8')
   assert.match(report, /这一轮的模型提供方没注册驱动：custom-gw/)
+})
+
+test('链接安装且没有 profile 环境变量：按链接真实指向反查桥接，不误报 minekuai', async () => {
+  const h = startHost({ modelProvider: 'minekuai', modelName: 'deepseek-v4.1-flash-1214' }, {
+    linkedProfile: true,
+    profilePatch: [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      minekuai:',
+      '        baseURL: https://example.invalid/v1',
+      '',
+    ].join('\n'),
+  })
+  const st = await h.status()
+  assert.equal(st.model.provider, 'minekuai')
+  assert.equal(Boolean(st.model.likelyNoAdapter), false, JSON.stringify(st.model))
+  const out = await h.tools.get('bili_config').execute({})
+  assert.equal(Boolean(out.model?.likelyNoAdapter), false)
+  await h.round()
+  const log = h.readLog()
+  assert.ok(!log.includes(WARN), log)
+  assert.match(log, /接上 minekuai 的驱动/)
+  assert.match(log, /刷B站结束（manual，code=0）/)
 })
 
 test('钉 DeepSeek / 没钉：不带 likelyNoAdapter，duty.log 里也没有那句', async () => {

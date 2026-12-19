@@ -23,7 +23,7 @@ const hostDeps = await loadHostDeps()
 const z = hostDeps.z
 const defineTool = hostDeps.defineTool
 import { spawn } from 'node:child_process'
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -84,6 +84,10 @@ export const Config = !z ? undefined : z.object({
   keywords: z.array(z.string()).default([]).extra('volatile', true),
   /** 2.5.6：keyword 怎么用 —— llm=当主题让模型按语义拆搜索词 / fixed=原样当搜索词 */
   keywordMode: z.string().default('llm').extra('volatile', true),
+  /** UP 订阅池：默认关；开启后把指定 UP 的近期投稿加入候选 */
+  upFeed: z.boolean().default(false).extra('volatile', true),
+  /** UP 名单：UID 或精确昵称，逗号 / 顿号 / 换行分隔 */
+  upList: z.string().default('').extra('volatile', true),
   /** ⭐ 人味开关（默认开）：把 fish-tone/flavor/fishtalk/memewiki 的规则蒸馏进评论/私信写作提示 */
   humanTone: z.boolean().default(true).extra('volatile', true),
   /** 2.5.6：钉住的模型用哪个思考档位（off/low/medium/high/max）；留空=不指定 */
@@ -284,7 +288,7 @@ function reportMeta() {
     personaPrompt: '',
     perDay: 5, peakValley: false, noon: true, night: true, autoComment: false, commentMention: false, transcribe: false, asrModel: 'small',
     dmMode: 'only', dmUid: 0,
-    keywords: [], keywordMode: 'llm', humanTone: true, modelEffort: '', commentPerRound: 1, mentionName: '', pythonPath: 'python', dshBin: '', headlessProfile: 'headless', overlayMcp: true, workspace: '', reportLevel: 'full', replyToComments: false, replyPerRound: 1, favFolderId: 0,
+    keywords: [], keywordMode: 'llm', upFeed: false, upList: '', humanTone: true, modelEffort: '', commentPerRound: 1, mentionName: '', pythonPath: 'python', dshBin: '', headlessProfile: 'headless', overlayMcp: true, workspace: '', reportLevel: 'full', replyToComments: false, replyPerRound: 1, favFolderId: 0,
     // ⭐ 2.3.0：手动轮 / 抓取量 / 排除词 / 评论长度 —— 少一项 normalize 就会把用户存的值丢掉
     manualMax: 3, manualCooldownMin: 3, searchSort: 'pubdate', searchPages: 2, fetchPerRound: 8, excludeWords: [], commentLength: 'medium',
     modelProvider: '', modelName: '', runTimeoutMinutes: 20,
@@ -319,6 +323,8 @@ function reportMeta() {
     if ('perDay' in p) p.perDay = Math.max(0, Math.min(Number(p.perDay) || 0, 50))
     if ('reportLevel' in p) p.reportLevel = ['full', 'brief', 'off'].includes(String(p.reportLevel)) ? String(p.reportLevel) : 'full'
     if ('keywordMode' in p) p.keywordMode = ['llm', 'fixed'].includes(String(p.keywordMode)) ? String(p.keywordMode) : 'llm'
+    if ('upFeed' in p) p.upFeed = Boolean(p.upFeed)
+    if ('upList' in p) p.upList = String(p.upList || '').slice(0, 4000)
     // ⭐ 2.0.5（issue #89）：人设上限 8000 → 60000；**截断时要出声**（以前静默砍，用户以为写进去了 ✗）
     if ('personaPrompt' in p) {
       const raw = String(p.personaPrompt || '')
@@ -609,11 +615,21 @@ function reportMeta() {
     try { return JSON.parse(JSON.stringify(v)) } catch { return String(v) }
   }
 
-  const tool = (spec) => ctx.tools.register(defineTool({
-    ...spec,
-    output: spec.output || textOutput,
-    async execute(args, exec) { return safe(await spec.execute(args, exec)) },
-  }))
+  const toolDisposers = []
+  ctx.effect(() => () => {
+    for (const dispose of toolDisposers.splice(0)) {
+      try { dispose() } catch { /* 服务已经拆了就忽略 */ }
+    }
+  }, 'bili-duty: 注销工具')
+  const tool = (spec) => {
+    const registered = ctx.tools.register(defineTool({
+      ...spec,
+      output: spec.output || textOutput,
+      async execute(args, exec) { return safe(await spec.execute(args, exec)) },
+    }))
+    if (typeof registered === 'function') toolDisposers.push(registered)
+    return registered
+  }
 
   tool({
     name: 'bili_whoami',
@@ -886,7 +902,7 @@ function reportMeta() {
   tool({
     name: 'bili_config',
     description: '读 / 改「刷B站」的设置。不给 `patch` 就是读；给了就改（只认 schema 里的字段）。\n'
-      + '例：`{"perDay":5,"peakValley":true,"noon":true,"night":true,"autoComment":false,"commentMention":false,"transcribe":false,"keywords":["DeepSeek Harness"],"keywordMode":"llm"}`；'
+      + '例：`{"perDay":5,"peakValley":true,"noon":true,"night":true,"autoComment":false,"commentMention":false,"transcribe":false,"keywords":["DeepSeek Harness"],"keywordMode":"llm","upFeed":false,"upList":"123456\\n精确昵称"}`；'
       + '私信投递：`{"dmMode":"only","dmUid":12345678}`（dmMode = off / only / both）；'
       + '⭐ 指定这一轮用哪个模型：`{"modelProvider":"deepseek-account","modelName":"deepseek-flash"}`'
       + '（两个都留空 = 跟随你当前会话选的模型；会话的 provider 在自带的 `bili-duty` profile 里没有时，那一轮改用 DeepSeek 兜底，并在 `status.model.sessionIgnored` 里标出来。'
@@ -967,6 +983,8 @@ function reportMeta() {
   //    桌面版用户的 profile 是 desktop ⇒ 升级失败，反而把 0.1.7 装进 web 里，越修越乱 ✓
   //    现在从"自己这个模块的真实路径"里取 profile 名：挂载点是 ~/.dsh/profiles/<名字>/node_modules/<包>/
   const ownProfileName = (() => {
+    const fromEnv = String(process.env.DSH_PROFILE || '').trim()
+    if (fromEnv) return fromEnv
     try {
       const u = String(import.meta.url || '').replace(/\\/g, '/')
       const m = u.match(/\/profiles\/([^/]+)\/node_modules\//)
@@ -1197,6 +1215,12 @@ function reportMeta() {
         + '避开「入门 / 教程 / 毕设 / 水论文」这些一看就是流量词的写法。'
         + '每次搜索都用 keyword 参数传你现编的那个词——**不要**把使用者这行原样丢进去。'
     })()
+    const upLine = (() => {
+      const ups = String(cfg.upList || '').trim()
+      if (!cfg.upFeed || !ups) return ''
+      return `\n\n⭐ **UP 订阅池已开**：先调 \`bili_up_feed(ups=${JSON.stringify(ups)}, days=7, limit=30)\` 拉这些 UP 的近期投稿，`
+        + '和关键词 / 推荐流找到的候选合并、判重。UP 只是补充召回，**不等于质量保证**：每条仍要读字幕或看画面后再决定，别因为在这个名单里就直接挑中。'
+    })()
     // ⭐ 开场先让它读**工作区**的 AGENTS.md —— 这一轮的工作目录就是使用者的工作区，
     //    AGENTS.md 本来就会自动注入；这里再点一句，保证它真按使用者的设定来（别人的设定同理）。
     // ⭐ 那一轮的工作目录是**插件家**（沙箱只让它写自己工作目录里的东西 ✗），
@@ -1324,6 +1348,7 @@ function reportMeta() {
       // ⭐ 2026-10-24：留空不再用内置关键词（那会让所有用户刷同一批视频、评论区扎堆）
       //    ⇒ 留空 = 用 `bili_recommend` 刷**这个账号的首页推荐流**，按各自画像天然散开 ✓
       + kwLine
+      + upLine
       + (kws.length
         ? `排序用 ${cfg.searchSort || 'pubdate'}（pubdate=最新 · click=播放 · dm=弹幕 · totalrank=综合）；`
         + `翻页：${Math.max(1, Number(cfg.searchPages) || 2)} 页 —— 用 bili_search(page=1..N)，每页扫一眼标题再决定，别只看第一页；`
@@ -1414,6 +1439,7 @@ function reportMeta() {
   const mcpWhitelist = () => {
     const list = ['bili_search', 'bili_subtitle', 'bili_comments', 'bili_video_info',
       'bili_cover', 'bili_frames', 'bili_danmaku', 'bili_recommend']  // 看封面 / 画面帧 / 弹幕：只读，不需要额外的闸
+    if (cfg.upFeed && String(cfg.upList || '').trim()) list.push('bili_up_feed')
     // ⭐⭐ 2.0.5（issue #96 安全加固）：值班轮改成最小权限 profile（没有 fs / shell / web）⇒
     //    写日报 / 判重表 / 归档、以及无字幕转写，全走这几只**固定路径的窄口工具** ✓
     list.push('duty_paths', 'duty_report_append', 'duty_seen_append', 'duty_digest_append', 'duty_seen_recent')
@@ -1474,7 +1500,25 @@ function reportMeta() {
    *    ⚠️ 原生那两条（deepseek-account / deepseek-official）不进桥：它们本来就在值班轮里。
    */
   const hostProfileDir = (() => {
-    try { return ownProfileName ? dirname(dirname(pluginDir)) : '' } catch { return '' }
+    const fromEnv = String(process.env.DSH_PROFILE_DIR || '').trim()
+    if (fromEnv) return fromEnv
+    try {
+      if (/\/profiles\/[^/]+\/node_modules\//.test(String(import.meta.url || '').replace(/\\/g, '/'))) {
+        return dirname(dirname(pluginDir))
+      }
+      const homePath = ctx.get('dshHomePath')
+      if (typeof homePath !== 'function') return ''
+      if (ownProfileName) return homePath('profiles', ownProfileName)
+      const profilesDir = homePath('profiles')
+      const pluginRealPath = realpathSync(pluginDir)
+      for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const candidate = join(profilesDir, entry.name)
+        const packageDir = join(candidate, 'node_modules', 'dsh-bili-scroll-yanann')
+        if (existsSync(packageDir) && realpathSync(packageDir) === pluginRealPath) return candidate
+      }
+      return ''
+    } catch { return '' }
   })()
   let bridgeSnap = { at: 0, host: null, duty: null }
   const bridgeSnapshot = () => {
@@ -2429,7 +2473,12 @@ function reportMeta() {
    */
   let installing = false
   const installLogFile = join(stateDir, 'install.log')
-  const appendInstall = (s) => { try { appendFileSync(installLogFile, s, 'utf8') } catch { /* 写不进去就算了 */ } }
+  const appendInstall = (s) => {
+    try {
+      const text = String(s)
+      appendFileSync(installLogFile, text.endsWith('\n') ? text : text + '\n', 'utf8')
+    } catch { /* 写不进去就算了 */ }
+  }
 
   let uvOk = null
   const haveUv = async () => {
@@ -2701,11 +2750,11 @@ function reportMeta() {
   }
 
   /** 封面代理：浏览器不能直连 i0.hdslb.com（防盗链 403 + 等于把用户 IP 交出去）⇒ 宿主取回来再转发 */
-  const coverFor = async (bv) => {
+  const coverFor = async (bv, retried = false) => {
     if (!/^BV[0-9A-Za-z]{10}$/.test(bv)) return null
     try {
       const r = await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bv, {
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(20000),
         headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.bilibili.com/' },
       })
       if (!r.ok) return null
@@ -2713,14 +2762,19 @@ function reportMeta() {
       const pic = String(j && j.data && j.data.pic || '')
       if (!pic) return null
       const img = await fetch(pic, {
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(20000),
         headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.bilibili.com/' },
       })
       if (!img.ok) return null
       const buf = Buffer.from(await img.arrayBuffer())
       const type = img.headers.get('content-type') || 'image/jpeg'
       return { buf, type }
-    } catch (error) { log('取封面失败：' + String(error && error.message || error)); return null }
+    } catch (error) {
+      const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+      if (!retried && timeout) return coverFor(bv, true)
+      log('取封面失败：' + String(error && error.message || error))
+      return null
+    }
   }
 
   const rotateLogIfBig = (limit = 2 * 1024 * 1024) => {
@@ -3391,7 +3445,7 @@ function reportMeta() {
       // ⭐⭐ 2.0.4（第三方体检第 5 条）：脱敏改成**按字段白名单遮** ——
       //    以前只遮 dmUid，人设全文 / 昵称 / 工作区路径全在，而"复制诊断"是会被贴到群里的 ✗
       const masked = (() => {
-        const SENSITIVE = ['personaPrompt', 'mentionName', 'workspace', 'dshBin', 'dmUid', 'dmOwnerUid', 'keywords']
+        const SENSITIVE = ['personaPrompt', 'mentionName', 'workspace', 'dshBin', 'dmUid', 'dmOwnerUid', 'keywords', 'upList']
         const c = { ...cfg }
         for (const k of SENSITIVE) {
           const v = c[k]

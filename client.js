@@ -285,6 +285,7 @@ function WatchTab() {
       const [msg, setMsg] = React.useState('')
       const [msgTone, setMsgTone] = React.useState('')
       const [kws, setKws] = React.useState(null)
+      const [ups, setUps] = React.useState(null)
       const [favFolders, setFavFolders] = React.useState(null)   // 收藏夹列表（下拉用，null = 还没读）
       const [favId, setFavId] = React.useState(null)             // 选中的收藏夹 fid（字符串）
       const [modelList, setModelList] = React.useState(null)     // 可选模型（null = 还没读；[] = 读到了但没有）
@@ -335,6 +336,7 @@ function WatchTab() {
       const cfg = st?.config
       React.useEffect(() => {
         if (cfg && kws === null) setKws((cfg.keywords || []).join('\n'))
+        if (cfg && ups === null) setUps(cfg.upList || '')
         if (cfg && persona === null) setPersona(cfg.personaPrompt || '')
         if (cfg && rl === null) setRl(cfg.reportLevel || 'full')
         if (cfg && perDay === null) setPerDay(String(cfg.perDay ?? 5))
@@ -605,13 +607,19 @@ function WatchTab() {
       const onSaveText = async () => {
         const list = String(kws || '').split('\n').map((s) => s.trim()).filter(Boolean)
         const list2 = String(excl || '').split('\n').map((s) => s.trim()).filter(Boolean)
+        const upList = String(ups || '').split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean)
+        if (upList.length > 12) {
+          say(`UP 名单最多 12 个，当前 ${upList.length} 个；请删减后再保存`, 'warn')
+          return
+        }
         // ⭐ 被清空的项要显式带 clear —— 宿主有"空值不覆盖已有值"的保护（防自动保存清空人设），
         //    不带的话用户把关键词/排除词删光了也保存不上，界面还会说"已保存" ✗（2026-10-27 他报的）
         const clear = []
         if (!list.length) clear.push('keywords')
         if (!list2.length) clear.push('excludeWords')
+        if (!upList.length) clear.push('upList')
         if (!String(persona || '').trim().length) clear.push('personaPrompt')
-        await patch({ keywords: list, excludeWords: list2, commentLength: String(cLen || 'medium'), searchSort: String(fSort || 'pubdate'), personaPrompt: String(persona || '').trim(), ...(clear.length ? { clear } : {}) }, '关键词 / 排除词 / 人设')
+        await patch({ keywords: list, upList: upList.join('\n'), excludeWords: list2, commentLength: String(cLen || 'medium'), searchSort: String(fSort || 'pubdate'), personaPrompt: String(persona || '').trim(), ...(clear.length ? { clear } : {}) }, '关键词 / UP 池 / 排除词 / 人设')
       }
 
       // ⭐ 2.5.6：模型选择器（照 jojoman 的两段式，保存 provider/model/effort）
@@ -947,6 +955,23 @@ function WatchTab() {
           h('div', { 'data-bd-note': '' }, (kwMode || 'llm') === 'fixed'
             ? '每行会原样当搜索词。宽泛的词（如「有关大模型的论文」）搜回来多半是入门教程和水论文技巧。'
             : '模型会按这些主题自己编几个更具体的搜索词、一轮里换 2~4 组去搜 —— 比原样丢一个宽泛词召回到的东西好得多。'),
+          h(ToggleRow, {
+            label: 'UP 订阅池（追连载新片）',
+            note: '默认关。开启后把指定 UP 近 7 天的投稿并入候选，仍逐条读字幕或看画面，不会因为是关注的 UP 就直接挑中。',
+            on: sw('upFeed'),
+            onChange: (v) => patch({ upFeed: v }, 'UP 订阅池'),
+          }),
+          sw('upFeed') ? h('div', null,
+            h('div', { 'data-bd-label': '' }, 'UP 名单（UID 或精确昵称，一行一个）'),
+            h('textarea', {
+              'data-bd-input': '', rows: 4,
+              placeholder: '一行一个，也可用逗号 / 顿号分隔；最多 12 个\n留空 = 不拉 UP 投稿',
+              value: ups ?? '', onChange: (e) => setUps(e.target.value),
+            }),
+            h('div', { 'data-bd-note': '' },
+              `当前 ${String(ups || '').split(/[,，、\n]+/).filter((s) => s.trim()).length}/12 个。改完点本页顶部「保存」。`,
+              h('br'),
+              '关闭开关会保留名单；昵称必须与 B站 完全一致，建议优先填 UID。')) : null,
           h('div', { 'data-bd-label': '' }, '排除词（一行一个）—— 标题 / UP / 简介里出现这些词的，整条跳过'),
           h('textarea', {
             'data-bd-input': '', rows: 3, placeholder: '一行一个词；留空 = 不过滤',

@@ -132,7 +132,7 @@ test('B：第一轮有复核节，第二轮只有 ### BV ⇒ 再次复核替换�
   const t = h.report()
   assert.deepEqual(picks(t), ['BV1ccccccccc', 'BV1ddddddddd'])
   assert.equal(count(t, /^## 评论复核/gm), 1)
-  assert.ok(t.includes('公开可见') && !t.includes('没查到'), '复核节要换成新结果')
+  assert.ok(t.includes('匿名可见') && !t.includes('没查到'), '复核节要换成新结果')
 })
 
 test('C：模型自己写了 ## 标题（一直不丢的排布）⇒ 照样不丢', async () => {
@@ -168,7 +168,7 @@ test('D：没发过评论 ⇒ 复核跑几次报告都不变（#135 的重复行
 test('E：记录全部已确认可见且在 7 天内 ⇒ 复核不把已有的真结果冲掉', async () => {
   const h = startHost()
   oneComment(h)
-  writeFileSync(join(h.stateDir, 'verify-state.json'), JSON.stringify({ [RPID]: { visible: true, at: Date.now(), how: '合成', bv: 'BV1ccccccccc', likes: 0 } }))
+  writeFileSync(join(h.stateDir, 'verify-state.json'), JSON.stringify({ [RPID]: { visible: true, at: Date.now(), how: '匿名可见·合成', bv: 'BV1ccccccccc', likes: 0 } }))
   const before = `# 日报\n\n### BV1ccccccccc\n正文\n\n## 评论复核（宿主自动跑的，不是那一轮自己说的）\n\n- \`BV1ccccccccc\` rpid **${RPID}** —— 公开可见（赞 0） · 依据：合成\n`
   h.setReport(before)
   for (let i = 0; i < 2; i++) {
