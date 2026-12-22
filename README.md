@@ -165,7 +165,8 @@ dsh plugin --profile web add github:gqyanann/dsh-bili-scroll-yanann
 
 ## 路线图
 
-- **2.5.6（当前）**：模型选择器两段式（provider + model + 思考档位）· 人味语气开关（默认开，lib/human-tone.mjs 蒸馏）· 关键词用法 llm / fixed · 空值保护 + 高级分组挪位
+- **2.5.7（当前）**：兜底 `defineTool` 补上 `parameters` 的 `type: 'object'` 包裹 —— 修桌面版上整轮对话被网关 400 / ModelArts 81001 拒掉
+- **2.5.6**：模型选择器两段式（provider + model + 思考档位）· 人味语气开关（默认开，lib/human-tone.mjs 蒸馏）· 关键词用法 llm / fixed · 空值保护 + 高级分组挪位
 - **2.0.0**：私信投递默认 · 私信双向 · 「它刷过的视频」列表（档位/筛选/分页/卡片墙）· 人设提示词框 · 诊断与自检 · 每条视频一份笔记 · 设置页四页签
 - **下一步**：用 JS 重写 search / subtitle / comments / reply ⇒ **不再需要 Python**（零安装）· 手机窄屏入口 · 「停掉这一轮」按钮
 

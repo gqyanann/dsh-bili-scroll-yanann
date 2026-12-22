@@ -1,6 +1,6 @@
 {
   "name": "dsh-bili-scroll-yanann",
-  "version": "2.5.6",
+  "version": "2.5.7",
   "description": "DSH 插件：每天替你刷一轮 B站（yanann 分支）—— 模型桥接（值班轮自动接入主 profile 的 provider）+ 评论/@ 开关拆分 + 人设同步",
   "keywords": [
     "dsh",

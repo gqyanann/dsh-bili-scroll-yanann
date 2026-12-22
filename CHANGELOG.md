@@ -1,3 +1,27 @@
+## 2.5.7-yanann — 2026-12-22（yanann fork）
+
+**① 桌面版上整轮对话发不出去 —— 修在兜底 `defineTool` 里**
+
+症状：装了这个插件之后，**跟模型说什么都回「处理失败 / 400」**，报错里带
+`tools.function.parameters.type is required and must be 'object'`、
+`code: "ModelArts.81001"`、`error: "invalid_request_error"`。跟聊天内容、上下文长度、内存**都没有关系** ——
+是上游网关在**校验工具定义**，一个工具不合规就拒掉**整个请求**，所以是「一句都说不出来」，不是「某句话说不出来」。
+
+根因：`lib/hostdeps.mjs` 拿不到宿主的 `@deepseek-ai/dsh-tools` 时会退到本地 `localDefineTool()`，
+而它只做校验、**把 `parameters` 属性表原样返回**。宿主的 `defineTool` 本来会再包一层
+`parameterSchemaSpecToJsonSchema()`，把 `{ 字段名: 该字段的 schema }` 编译成 `{ type:'object', properties }`；
+兜底实现少了这一步，工具就以缺 `type` 的形状发了出去。
+
+修：补 `compileParameters()`，属性表 → `{ type:'object', properties, required? }`，
+字段 spec 里的 `required: true` 提升到根 `required` 数组，与宿主行为一致。
+（空的 `parameters: {}` 也正确编译成 `{ type:'object', properties:{} }`。）
+
+**触发条件**：桌面版 / 拿不到 `dsh-tools` 的环境。走宿主那棵树时本来就没这问题，
+但 `autoInstallPeers: false` 的 profile 里 pnpm 永远不装它（见 AGENTS.md「已知环境差异」第 1 条），
+所以桌面版用户基本都会撞上。
+
+---
+
 ## 2.5.6-yanann — 2026-11-21（yanann fork）
 
 **① 模型选择器改成两段式 —— 先选 provider 再选 model，还能钉思考档位**
